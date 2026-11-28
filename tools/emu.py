@@ -6,7 +6,7 @@ clones of a NAND and a card (never the user's working files), and talks to it ov
 
   emu.py start [--nand FILE] [--card FILE] [--fresh]   boot (state in .emu/, ignored by Git)
   emu.py key NAME [NAME...] [--hold MS] [--gap MS]     press camera buttons (names below)
-  emu.py shot OUT.png                                  LCD screendump
+  emu.py shot OUT.png [--wide]                         LCD screendump (--wide: as the 16:9 panel shows it)
   emu.py logcat [TAG] [--all]                          Android log ring (new lines only unless --all)
   emu.py install APK                                   Sony-PMCA-RE over the virtual USB cable
   emu.py launch                                        start the first app (right after install)
@@ -150,10 +150,16 @@ def launch(a):
     for code, wait in steps:
         q.key(code, True); time.sleep(0.3); q.key(code, False); time.sleep(wait)
 
-def write_png(ppm, out):
+def write_png(ppm, out, wide=False):
     data = open(ppm, "rb").read()
     parts = data.split(maxsplit=4)
     w, h, pix = int(parts[1]), int(parts[2]), parts[4]
+    if wide:
+        # As the panel shows it: its pixels are 4/3 as wide as they are high (640 -> 853).
+        nw = w * 4 // 3
+        cols = [min(w - 1, (2 * x + 1) * w // (2 * nw)) for x in range(nw)]
+        pix = b"".join(b"".join(pix[(y * w + c) * 3:(y * w + c) * 3 + 3] for c in cols) for y in range(h))
+        w = nw
     rows = b"".join(b"\0" + pix[y * w * 3:(y + 1) * w * 3] for y in range(h))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
@@ -163,7 +169,7 @@ def write_png(ppm, out):
 def shot(a):
     ppm = path("shot.ppm")
     QMP().cmd("screendump", filename=ppm, format="ppm")
-    write_png(ppm, a.out)
+    write_png(ppm, a.out, a.wide)
     print(a.out)
 
 def logcat(a):
@@ -280,6 +286,7 @@ def main():
     s = sub.add_parser("key"); s.set_defaults(fn=key); s.add_argument("names", nargs="+")
     s.add_argument("--hold", type=int, default=300); s.add_argument("--gap", type=int, default=1200)
     s = sub.add_parser("shot"); s.set_defaults(fn=shot); s.add_argument("out")
+    s.add_argument("--wide", action="store_true", help="stretch to 853x480, as the panel shows it")
     sub.add_parser("launch").set_defaults(fn=launch)
     s = sub.add_parser("logcat"); s.set_defaults(fn=logcat); s.add_argument("tag", nargs="?")
     s.add_argument("--all", action="store_true")

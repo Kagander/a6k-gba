@@ -4,7 +4,7 @@ A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Came
 
 **Status: Phases 0–5 done in the emulator; not yet tried on a real camera, no sound yet.** Games run at full speed in the emulated camera with gpSP's ARM recompiler, are played with the camera's buttons, and keep battery saves and save states on the memory card. [PLAN.md](PLAN.md) has the design and every phase's results; [AGENTS.md](AGENTS.md) has the working rules, the commands and the platform facts.
 
-![Game list, emulator menu and a game in the emulated camera](docs/phase5-emulator.png)
+![Game list, emulator menu, a game with the speed overlay, and the self-test, as the camera's 16:9 panel shows them](docs/ui.png)
 
 ## How it works
 

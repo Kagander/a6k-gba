@@ -7,7 +7,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Environment;
 import android.util.Log;
@@ -46,6 +45,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
     static final int ACT_NONE = 0, ACT_START_GAME = 1, ACT_OPEN_MENU = 2, ACT_RESUME = 3,
             ACT_STATE_SAVE = 4, ACT_STATE_LOAD = 5, ACT_TO_LIST = 6, ACT_QUIT = 7, ACT_APPLY = 8;
 
+    // The menu's items in menuKey() order; Ui draws them with section headings (ROW_LABELS).
     static final String[] MENU_ITEMS = { "Resume", "Save state 1", "Save state 2", "Load state 1",
             "Load state 2", "Scale", "Frame skip", "Recompiler", "Show speed", "Choose another game", "Quit" };
 
@@ -60,12 +60,13 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
     private volatile boolean running;
     private int dstX, dstY;
 
-    private final Paint plain = new Paint(), text = new Paint(), small = new Paint(), shade = new Paint(),
-            hilite = new Paint(), dim = new Paint();
+    private final Paint plain = new Paint();
 
     // State shared between the UI thread and the render thread (guarded by "this").
     private int mode = MODE_BUSY;
-    private String busyText = "Starting";
+    private String busyText = "Starting", busyDetail;
+    private String[] slotInfo = { "", "Empty", "Empty" };   // save-state slots 1, 2
+    private boolean loadedDynarec;
     private int action = ACT_NONE, actionArg;
     private int listSel, listTop, menuSel;
     private String status = "";
@@ -80,6 +81,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
     private final KeyMap keys = new KeyMap();
     private final List<File> roms = new ArrayList<File>();
     private final List<String> titles = new ArrayList<String>();
+    private int[] badges = new int[0];   // bit 0: battery save, bit 1: save state
     private File current;                // the game loaded in the core
 
     // ----------------------------------------------------------------- lifecycle
@@ -99,16 +101,6 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
 
         plain.setDither(false);
         plain.setFilterBitmap(false);
-        text.setColor(Color.WHITE);
-        text.setTextSize(22);
-        text.setAntiAlias(true);
-        small.setColor(Color.WHITE);
-        small.setTextSize(14);
-        small.setAntiAlias(true);
-        small.setTypeface(Typeface.MONOSPACE);
-        shade.setColor(0xC0000000);
-        hilite.setColor(0xFF3A5BA8);
-        dim.setColor(0x90000000);
     }
 
     @Override
@@ -242,12 +234,20 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         }
         sortByName(found);
         List<String> names = new ArrayList<String>();
-        for (int i = 0; i < found.size(); i++) names.add(romTitle(found.get(i)));
+        int[] b = new int[found.size()];
+        File saves = new File(gbaDir, "saves"), states = new File(gbaDir, "states");
+        for (int i = 0; i < found.size(); i++) {
+            names.add(romTitle(found.get(i)));
+            String n = baseName(found.get(i));
+            if (new File(saves, n + ".sav").isFile()) b[i] |= 1;
+            if (new File(states, n + ".st1").isFile() || new File(states, n + ".st2").isFile()) b[i] |= 2;
+        }
         synchronized (this) {
             roms.clear();
             roms.addAll(found);
             titles.clear();
             titles.addAll(names);
+            badges = b;
             listSel = 0;
             for (int i = 0; i < roms.size(); i++)
                 if (roms.get(i).getAbsolutePath().equals(settings.last)) listSel = i;
@@ -274,7 +274,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
 
         File st = new File(new File(gbaDir, "selftest"), "selftest.txt");
         if (st.isFile()) {
-            setBusy("Running the self-test (see gbacam.log)");
+            setBusy("Running the self-test", "Every test ROM, interpreter and recompiler");
             String r = Native.selftest(st.getAbsolutePath());
             writeText(new File(st.getParentFile(), "result.txt"), r);
             synchronized (this) { report = r; mode = MODE_REPORT; redraw = 3; }
@@ -304,7 +304,40 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         } catch (Throwable ignored) { }
     }
 
-    private synchronized void setBusy(String s) { busyText = s; mode = MODE_BUSY; redraw = 3; }
+    private void setBusy(String s) { setBusy(s, null); }
+
+    /**
+     * Shows a busy screen. Called on the render thread right before a call that blocks it
+     * (self-test, loading, saving), so it paints at once instead of waiting for the loop.
+     */
+    private void setBusy(String s, String detail) {
+        synchronized (this) {
+            busyText = s;
+            busyDetail = detail;
+            mode = MODE_BUSY;
+            redraw = 3;
+        }
+        if (Thread.currentThread() != renderThread) return;
+        for (int i = 0; i < 2; i++) {             // the surface rotates its buffers
+            Canvas c = holder.lockCanvas();
+            if (c == null) return;
+            drawScreen(c, MODE_BUSY);
+            holder.unlockCanvasAndPost(c);
+        }
+    }
+
+    /** "Empty", or when the slot was saved. */
+    private void refreshSlots() {
+        // Date and time always: the card's file times and the camera clock need not agree
+        // on what "today" is.
+        java.text.SimpleDateFormat when = new java.text.SimpleDateFormat("d MMM  HH:mm");
+        String[] info = { "", "Empty", "Empty" };
+        for (int slot = 1; slot <= 2; slot++) {
+            File f = current != null ? stateFile(slot) : null;
+            if (f != null && f.isFile()) info[slot] = when.format(new java.util.Date(f.lastModified()));
+        }
+        synchronized (this) { slotInfo = info; }
+    }
 
     // ------------------------------------------------------------------ actions
 
@@ -325,7 +358,9 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         case ACT_START_GAME: {
             File rom;
             synchronized (this) { rom = roms.get(arg); }
-            setBusy("Loading " + baseName(rom));
+            String title;
+            synchronized (this) { title = titles.get(arg); }
+            setBusy("Loading", title);
             Native.setButtons(0);
             Native.setSkipMode(settings.skipMode());
             int r = Native.load(rom.getAbsolutePath(), settings.dynarec, "auto");
@@ -336,6 +371,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
                     status = "Could not load " + rom.getName();
                 } else {
                     current = rom;
+                    loadedDynarec = settings.dynarec;
                     settings.last = rom.getAbsolutePath();
                     settings.save();
                     mode = MODE_GAME;
@@ -349,6 +385,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         }
         case ACT_OPEN_MENU:
             Native.pause(true);                       // also writes the battery save
+            refreshSlots();
             synchronized (this) { mode = MODE_MENU; menuSel = 0; status = ""; redraw = 3; }
             break;
         case ACT_RESUME:
@@ -358,14 +395,15 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
             break;
         case ACT_STATE_SAVE: {
             int r = Native.stateSave(stateFile(arg).getAbsolutePath());
-            synchronized (this) { status = r == 0 ? "Saved state " + arg : "Could not save state " + arg; redraw = 3; }
+            refreshSlots();
+            synchronized (this) { status = r == 0 ? "Saved to slot " + arg : "Could not save to slot " + arg; redraw = 3; }
             break;
         }
         case ACT_STATE_LOAD: {
             File f = stateFile(arg);
             int r = f.isFile() ? Native.stateLoad(f.getAbsolutePath()) : -1;
             if (r == 0) { runAction(ACT_RESUME, 0); return; }
-            synchronized (this) { status = f.isFile() ? "Could not load state " + arg : "No state " + arg + " yet"; redraw = 3; }
+            synchronized (this) { status = f.isFile() ? "Could not load slot " + arg : "No state in slot " + arg + " yet"; redraw = 3; }
             break;
         }
         case ACT_APPLY:
@@ -374,14 +412,14 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
             synchronized (this) { forceBars = true; redraw = 3; }
             break;
         case ACT_TO_LIST:
-            setBusy("Saving");
+            setBusy("Saving", "Back to the game list");
             Native.unload();
             synchronized (this) { current = null; }
             scanRoms();
             synchronized (this) { mode = MODE_LIST; redraw = 3; }
             break;
         case ACT_QUIT:
-            setBusy("Saving");
+            setBusy("Saving", "See you later");
             if (current != null) Native.unload();
             settings.save();
             Native.log("quit");
@@ -462,70 +500,76 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
 
     private void drawSpeed(Canvas c, float shownFps) {
         float[] s = Native.stats();
-        String line = String.format("%4.1f fps  %2.0f drawn  %2.0f shown  core %4.1f ms  late %2.0f%%  %s",
-                s[0], s[1], shownFps, s[2], s[3], s[4] > 0 ? "drc" : "int");
-        c.drawRect(dstX, dstY, dstX + 500, dstY + 20, shade);
-        c.drawText(line, dstX + 6, dstY + 15, small);
+        Ui.begin(c, dstX, dstY);
+        Ui.speed(c, s[0], shownFps, s[2], s[3], s[4] > 0);
+        Ui.end(c);
+    }
+
+    // Menu rows as shown: sections between the items. ROW_ITEM maps each shown row to
+    // the item index menuKey() works with (-1 for a section heading).
+    private static final String[] ROW_LABELS = { "Resume", "SAVE STATES", "Save to slot 1", "Save to slot 2",
+            "Load slot 1", "Load slot 2", "DISPLAY AND SPEED", "Scale", "Frame skip", "Recompiler",
+            "Speed overlay", "GAME", "Choose another game", "Quit" };
+    private static final int[] ROW_ITEM = { 0, -1, 1, 2, 3, 4, -1, 5, 6, 7, 8, -1, 9, 10 };
+
+    private static final String[] SCALE_LABELS = { "Aspect", "Integer", "Stretch" };
+    private static final String[] SKIP_LABELS = { "Auto", "Off", "1", "2", "3" };
+
+    private String menuValue(int item) {
+        switch (item) {
+        case 1: case 3: return slotInfo[1];
+        case 2: case 4: return slotInfo[2];
+        case 5: return SCALE_LABELS[settings.scale];
+        case 6: return SKIP_LABELS[settings.skip];
+        case 7: return (settings.dynarec ? "On" : "Off") + (settings.dynarec != loadedDynarec ? " (next game)" : "");
+        case 8: return settings.showSpeed ? "On" : "Off";
+        default: return null;
+        }
     }
 
     private synchronized void drawScreen(Canvas c, int m) {
         c.drawColor(Color.BLACK);
-        int x = dstX + 40, y = dstY + 50;
+        if (m == MODE_MENU) c.drawBitmap(frame, dstX, dstY, plain);
+        Ui.begin(c, dstX, dstY);
         switch (m) {
         case MODE_BUSY:
-            c.drawText(busyText, x, dstY + H / 2, text);
+            Ui.busy(c, busyText, busyDetail);
             break;
         case MODE_LIST: {
-            c.drawText("Games on the card (" + gbaDir.getAbsolutePath() + ")", x, y, text);
-            y += 14;
-            if (roms.isEmpty()) {
-                c.drawText("No .gba files. Copy games to the card's GBA folder.", x, y + 40, text);
-            }
-            final int rows = 12;
+            final int rows = 6;
             if (listSel < listTop) listTop = listSel;
             if (listSel >= listTop + rows) listTop = listSel - rows + 1;
-            for (int i = listTop; i < Math.min(roms.size(), listTop + rows); i++) {
-                y += 28;
-                if (i == listSel) c.drawRect(x - 8, y - 21, dstX + W - 32, y + 7, hilite);
-                c.drawText(titles.get(i), x, y, text);
-                c.drawText(roms.get(i).getName(), dstX + W - 190, y, small);
-            }
-            c.drawText(status, x, dstY + H - 48, small);
-            c.drawText("Up/Down: choose   Shutter or AEL: start   MENU: quit", x, dstY + H - 24, small);
+            String[] t = titles.toArray(new String[titles.size()]);
+            String[] f = new String[roms.size()];
+            for (int i = 0; i < f.length; i++) f[i] = roms.get(i).getName();
+            Ui.gameList(c, t, f, badges, listSel, listTop, rows,
+                    gbaDir != null ? gbaDir.getAbsolutePath() : "", status);
             break;
         }
         case MODE_MENU: {
-            c.drawBitmap(frame, dstX, dstY, plain);
-            c.drawRect(dstX, dstY, dstX + W, dstY + H, dim);
-            int bx = dstX + 120, by = dstY + 40;
-            c.drawRect(bx, by, bx + 400, by + 28 * MENU_ITEMS.length + 60, shade);
-            y = by + 10;
-            for (int i = 0; i < MENU_ITEMS.length; i++) {
-                y += 28;
-                if (i == menuSel) c.drawRect(bx + 8, y - 21, bx + 392, y + 7, hilite);
-                c.drawText(menuLabel(i), bx + 20, y, text);
+            String[] values = new String[ROW_LABELS.length];
+            int[] kinds = new int[ROW_LABELS.length];
+            int sel = 0;
+            for (int i = 0; i < ROW_LABELS.length; i++) {
+                int item = ROW_ITEM[i];
+                kinds[i] = item < 0 ? Ui.ROW_SECTION : (item >= 5 && item <= 8) ? Ui.ROW_VALUE : Ui.ROW_ACTION;
+                values[i] = item < 0 ? null : menuValue(item);
+                if (item == menuSel) sel = i;
             }
-            c.drawText(status, bx + 20, y + 36, small);
+            String game = current != null ? titleOf(current) : "";
+            Ui.menu(c, game, ROW_LABELS, values, kinds, sel, status);
             break;
         }
-        case MODE_REPORT: {
-            c.drawText("Self-test (GBA/selftest/result.txt)", x, y, text);
-            String[] lines = report.split("\n");
-            for (int i = 0; i < lines.length && i < 22; i++) c.drawText(lines[i], x, y + 26 + i * 16, small);
-            c.drawText("Any key: continue", x, dstY + H - 20, small);
+        case MODE_REPORT:
+            Ui.report(c, report);
             break;
         }
-        }
+        Ui.end(c);
     }
 
-    private String menuLabel(int i) {
-        switch (i) {
-        case 5: return "Scale: " + Settings.SCALE_NAMES[settings.scale];
-        case 6: return "Frame skip: " + Settings.SKIP_NAMES[settings.skip];
-        case 7: return "Recompiler: " + (settings.dynarec ? "on" : "off") + " (next start)";
-        case 8: return "Show speed: " + (settings.showSpeed ? "on" : "off");
-        default: return MENU_ITEMS[i];
-        }
+    private String titleOf(File rom) {
+        int i = roms.indexOf(rom);
+        return i >= 0 ? titles.get(i) : baseName(rom);
     }
 
     // -------------------------------------------------------------------- input
