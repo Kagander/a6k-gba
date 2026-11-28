@@ -2,7 +2,7 @@
 
 A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Camera App (Android 2.3.7, ARMv7). It is developed and tested against the [A6K Emulator](https://github.com/Kagander/a6k-emulator), and it runs on a real camera.
 
-**Status: Phases 0–5 done in the emulator, and it works on a real α6000: installed with Sony-PMCA-RE, started from the Application menu, Pokémon FireRed playing (2026-11-28). The rest of the real-camera checklist and sound are still open.** Games run at full speed in the emulated camera with gpSP's ARM recompiler, are played with the camera's buttons, and keep battery saves and save states on the memory card. [PLAN.md](PLAN.md) has the design and every phase's results; [AGENTS.md](AGENTS.md) has the working rules, the commands and the platform facts.
+**Status: Phases 0–5 done in the emulator, and it works on a real α6000: installed with Sony-PMCA-RE, started from the Application menu, Pokémon FireRed playing (2026-11-28). The rest of the real-camera checklist is still open. There is no sound, and there cannot be through Android: the camera's Android has no audio output (see PLAN.md, Phase 6).** Games run at full speed in the emulated camera with gpSP's ARM recompiler, are played with the camera's buttons, and keep battery saves and save states on the memory card. [PLAN.md](PLAN.md) has the design and every phase's results; [AGENTS.md](AGENTS.md) has the working rules, the commands and the platform facts.
 
 ![Game list, emulator menu, a game with the speed overlay, and the controls page, as the camera's 16:9 panel shows them](docs/ui.png)
 

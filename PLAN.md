@@ -133,7 +133,9 @@ Done when: start a game, save in game, quit with MENU, power the camera off and 
 
 ### Phase 6 — Sound
 
-Status: not started.
+Status: **closed 2026-11-28: Android apps cannot play sound on this camera.** Firmware 3.21's AudioFlinger (`/system/lib/libaudioflinger.so`) has only the generic hardware built in, which writes to `/dev/eac` (the audio device of Google's Android emulator), and falls back to the stub hardware when that is missing. The stub throws the samples away while pacing them at about real time. The A6K Emulator runs the same firmware and logs it at every boot: `W/AudioHardwareInterface: Using stubbed audio hardware. No sound will be produced.` Sony's `libaudio.so` is not an audio output at all: it only passes microphone settings (`microphone-enable`, wind noise reduction) to the camera daemon over SDCom IPC. An `AudioTrack` output was built and tried: in the emulator the track opened and was consumed (about 20,000 samples a second); on the user's α6000 the track also opened without an error, and nothing was heard. It was removed again, before it was pushed, so that the menu does not offer a setting that cannot work.
+
+The only route left would be the camera's own (non-Android) audio path, which plays movie sound in Playback through the main firmware. Nothing is known about driving it from an app, and the emulator does not model the camera's audio, so any attempt could only be tested on the real camera. Not planned.
 
 - `AudioTrack` at the rate the core reports, written from the emulation thread through a small ring buffer; drop samples rather than block.
 - A setting to turn it off; off automatically when the track does not open.
@@ -146,7 +148,7 @@ Done when: sound plays on a real camera, or the reason it cannot is written down
 Status: **started 2026-11-28: works on a real camera.** The app installed on the user's α6000 with stock Sony-PMCA-RE over USB, started from the Application menu, and plays Pokémon FireRed with the default settings (recompiler on), so the native library loads on the real firmware. The log on the card (`GBA/gbacam.log`) has not been read yet; it shows whether the recompiler ran and the frame rate. The camera stays on its "Application download" screen after the install until the USB cable is unplugged. On macOS, with the camera in mass-storage mode, the installer needs `sudo` to take the USB interface from the disk driver (eject the card first). Not yet measured or checked: the items of the checklist below.
 
 - Install with stock Sony-PMCA-RE over USB (steps in DoomCam's README).
-- Checklist: starts from the Application menu; picture shape correct (circle pattern); every mapped button; frames per second from `/GBA/gbacam.log`; a 20-minute session without a reboot or auto power off; save survives pulling the battery; sound.
+- Checklist: starts from the Application menu; picture shape correct (circle pattern); every mapped button; frames per second from `/GBA/gbacam.log`; a 20-minute session without a reboot or auto power off; save survives pulling the battery. (Sound: none, see Phase 6.)
 - Feed the results back: pixel shape, CPU numbers, any key that the camera UI also receives.
 
 Done when: the checklist is filled in under this heading.

@@ -28,7 +28,7 @@ Verified by reading DoomCam's source and README ([EfelerGibi/A6000-DOOM](https:/
 - **Camera services.** Broadcast `com.android.server.DAConnectionManagerService.AppInfoReceive` (`package_name`, `class_name`) on every resume, and `com.android.server.DAConnectionManagerService.apo` with `apo_info = "APO/NO"` to stop auto power off.
 - **Storage.** The app's private `/data` area is a few hundred KB. Everything large is read from and written to the card (`Environment.getExternalStorageDirectory()`, with fallbacks such as `/sdcard`, `/mnt/sdcard`).
 - **Logging.** There is no adb on a stock camera. Write a log file to the card. In the emulator the Android log ring is readable (Logcat tab; `Log.i` with one tag).
-- **Sound.** DoomCam has none. Whether `AudioTrack` reaches the camera speaker is unknown.
+- **Sound: none for apps.** The camera's AudioFlinger uses the stub hardware (`Using stubbed audio hardware. No sound will be produced.` in the boot log): its only real output is `/dev/eac`, Google's emulator device. `AudioTrack` opens and accepts samples, and they are thrown away. Confirmed on a real α6000 (silent) and in the emulator's log. Details in PLAN.md, Phase 6. Do not add sound through Android.
 
 From the emulator workspace:
 
@@ -92,7 +92,7 @@ These come from the test app on the emulator. The CPU features describe QEMU's C
 - **Generated code runs.** Both a read+write+execute mapping and the W^X sequence (write, `mprotect` to read+execute, call, `mprotect` back, rewrite, call) returned the right values after `__builtin___clear_cache`. The kernel is Sony's own, so this should hold on the camera; confirm in Phase 7.
 - **CPU** `ARMv7 Processor rev 1`, part `0xc05` (Cortex-A5), 4 online, page 4096. Features `swp half thumb fastmult vfp edsp vfpv3 vfpv3d16 tls`: **no NEON** in the emulated CPU. Build with `-mfpu=vfpv3-d16` (safe either way); check `/proc/cpuinfo` on a real camera before relying on NEON. The loop rate (571–724 M iterations/s) measures the Mac, not the camera.
 - **Memory** MemTotal 204 MB, MemFree 2–7 MB, Cached about 90 MB, Java heap limit 24 MB. Keep ROMs and emulator state in native memory (map the ROM file), never in Java arrays.
-- **Audio** `AudioTrack` (32768 Hz, mono, 16 bit, streaming) initialises; minimum buffer 3042 bytes. Writing one second of samples took 1.5 s and the playback head advanced 28672 samples, so the emulator consumes audio at close to real time. Whether the real speaker plays it is unknown.
+- **Audio** `AudioTrack` (32768 Hz, mono, 16 bit, streaming) initialises; minimum buffer 3042 bytes. Writing one second of samples took 1.5 s and the playback head advanced 28672 samples, so the emulator consumes audio at close to real time. That is the stub hardware's pacing: nothing is played (see Sound above).
 - **Keys** (scan code, key code): up 103/19, down 108/20, left 105/21, right 106/22, centre 232/23, MENU 514/82, AEL 532/0, Fn 520/0, C1 622/0, C2/trash 595/0, Playback 207/0. Shutter half press sends 516 and 517 together; a full press sends 516, 517, 518; release sends the ups in the same order. The rear wheel (528 clockwise, 529 counter-clockwise) and the top dial (host `.` = 525, `,` = 526) send a down and an up about 10 ms apart per step, so a game key needs a minimum hold of its own. MOVIE was not pressed (the emulator does not model recording and the camera can hang).
 - **Key ownership.** With `dispatchKeyEvent` returning true for everything, no key (including centre, shutter and Playback) brought the camera UI up in the emulator. DoomCam reports that the centre button leaks on a real camera; keep it unmapped until Phase 7 checks it.
 - **MENU** → `finish()` returns to the camera's Application menu. The camera's power switch closes the app (the camera comes back on the shooting screen); `onPause` runs first and writes the battery save.
@@ -103,5 +103,4 @@ These come from the test app on the emulator. The CPU features describe QEMU's C
 ## Not known yet
 
 - CPU clock and NEON on the real chip.
-- Whether sound reaches the real speaker.
 - Whether apps may map executable memory on a real camera (same kernel, so very likely).
