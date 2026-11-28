@@ -51,6 +51,19 @@ python3 tools/emu.py logcat gbacam          # new Android log lines with that ta
 python3 tools/emu.py stop; python3 tools/emu.py card-ls GBA
 ```
 
+Host tests (Phase 1), no emulator needed:
+
+```sh
+tools/fetch-test-roms.sh                    # once: jsmolka tests + two open-source games into roms/ (3 MB)
+host/test.sh                                # builds host/build/gbarun and runs all checks
+host/test.sh --update                       # after an intended core or frontend change: new frame hashes
+host/build/gbarun ROM --frames N --keys F --ppm OUT.ppm --scaled OUT640.ppm   # see the top of host/gbarun.c
+```
+
+- Code layout: `jni/frontend/` is portable C (libretro host, saves, states, scaler) shared by the app and `host/gbarun.c`; `jni/android/` is the JNI and Android side; `jni/core/gpsp` is the core, cloned and pinned by `setup.sh`, ignored by Git. Do not edit the core in place; if it needs a change, keep it as a patch file in this repository and apply it from `setup.sh`.
+- `host/expected-hashes.txt` pins what every test ROM shows after a fixed number of frames. A hash change after a frontend change is a bug unless it was intended; look at the PPMs before running `--update`.
+- `sips -s format png X.ppm --out X.png` turns runner output into images.
+
 - `tools/emu.py` runs the app bundle's engine (`a6k-emulator/A6K Emulator.app/Contents/Resources/Engine`) with the app's own arguments plus a QMP socket and `usb-socket=127.0.0.1:7653`. By default it clones (`cp -c`) `camera-before-doom-20261128-121023.nand` and `Virtual SD 4 GB before-capture-20261127.img` from the app's data folder into `.emu/`, never the live `camera.nand` or the card the app has open. `start --fresh` re-clones. It can run while the user's app is running.
 - Starting the app: MENU opens on the last used tab. From the Playback tab: `key up left` reaches the Application tab, `key down ok` opens Application List, the app is the first entry, `key ok` starts it. Screenshot between steps; the menu remembers its position.
 - **ndk-build** r16b refuses an arm64 host. `build.sh` runs it through `arch -x86_64 /bin/bash`.

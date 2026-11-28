@@ -63,4 +63,11 @@ if [ ! -d "$TC/venv" ]; then
   "$TC/venv/bin/pip" -q install pyusb pycryptodomex tlslite-ng pyyaml asn1crypto certifi axmlparserpy==0.0.4
 fi
 
+# 5. The GBA core: libretro gpSP (GPL-2.0), pinned. Built from source by build.sh and host/Makefile.
+GPSP_REV=5819380c2ffb0900219d700a382ee68c464ebb99
+if [ ! -d jni/core/gpsp ]; then
+  git clone -q https://github.com/libretro/gpsp.git jni/core/gpsp
+fi
+( cd jni/core/gpsp && git fetch -q origin "$GPSP_REV" 2>/dev/null; git checkout -q "$GPSP_REV" )
+
 echo "Setup done."

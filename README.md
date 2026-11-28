@@ -2,7 +2,7 @@
 
 A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Camera App (Android 2.3.7, ARMv7). It is developed and tested against the [A6K Emulator](https://github.com/Kagander/a6k-emulator) before it goes on a real camera.
 
-**Status: Phase 0 done.** The toolchain builds a test app that runs in the emulator: a test pattern, a button log and platform probes. No GBA core yet. [PLAN.md](PLAN.md) holds the design and the phases; [AGENTS.md](AGENTS.md) holds the working rules, the build and test commands, and the measurements.
+**Status: Phase 1 done.** The toolchain builds a test app that runs in the emulator (Phase 0). The libretro frontend and the gpSP core run as a test runner on the Mac and pass the host tests (Phase 1). The core is not on the camera yet. [PLAN.md](PLAN.md) holds the design and the phases; [AGENTS.md](AGENTS.md) holds the working rules, the build and test commands, and the measurements.
 
 ![Phase 0 test app in the emulator](docs/phase0-emulator.png)
 
@@ -12,7 +12,7 @@ A small Android activity owns the camera LCD and buttons. A native library conta
 
 ## What is not in this repository
 
-No ROMs, no BIOS image, no camera firmware. Use homebrew and test ROMs, or dumps of cartridges you own.
+No ROMs, no BIOS image, no camera firmware. Use homebrew and test ROMs, or dumps of cartridges you own. `tools/fetch-test-roms.sh` downloads the open test ROMs used by the host tests: [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests) (MIT), and from the [gbadev.org games list](https://github.com/gbadev-org/games) *uCity Advance* by AntonioND and *Attack on Voxelburg* by MutantStargoat (both GPL-3.0-or-later).
 
 ## Licence
 

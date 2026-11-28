@@ -1,0 +1,7 @@
+# Attack on Voxelburg: start a game from the title menu, then move and fire.
+120 126 START
+200 206 A
+300 1200 UP
+400 420 A
+600 620 A
+800 1000 LEFT
