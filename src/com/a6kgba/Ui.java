@@ -173,17 +173,26 @@ final class Ui {
         c.drawPath(path, fill);
     }
 
-    /** The app's mark: a rounded tile with a d-pad and two buttons (no console marks). */
+    /** The app's mark: a lens aperture around a play triangle (no console marks). */
     static void logo(Canvas c, float x, float y, float s) {
-        round(c, x, y, x + s, y + s, s * 0.22f, 0xFF2A3354);
-        float u = s / 16f;
-        fill.setColor(0xFFE9ECF5);
-        c.drawRect(x + 3 * u, y + 7 * u, x + 8 * u, y + 9 * u, fill);
-        c.drawRect(x + 4.5f * u, y + 5.5f * u, x + 6.5f * u, y + 10.5f * u, fill);
-        fill.setColor(ACCENT_2);
-        c.drawCircle(x + 10.5f * u, y + 9.5f * u, 1.4f * u, fill);
-        fill.setColor(0xFF5AA9FF);
-        c.drawCircle(x + 12.8f * u, y + 7f * u, 1.4f * u, fill);
+        float u = s / 56f;
+        round(c, x, y, x + s, y + s, 12 * u, 0xFF2A3354);
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setStrokeWidth(3 * u);
+        stroke.setColor(0xFF6B7499);
+        c.drawLine(x + 28 * u, y + 10 * u, x + 36 * u, y + 22 * u, stroke);
+        c.drawLine(x + 46 * u, y + 28 * u, x + 34 * u, y + 36 * u, stroke);
+        c.drawLine(x + 28 * u, y + 46 * u, x + 20 * u, y + 34 * u, stroke);
+        c.drawLine(x + 10 * u, y + 28 * u, x + 22 * u, y + 20 * u, stroke);
+        stroke.setColor(0xFFE9ECF5);
+        c.drawCircle(x + 28 * u, y + 28 * u, 18 * u, stroke);
+        path.reset();
+        path.moveTo(x + 24 * u, y + 21 * u);
+        path.lineTo(x + 36 * u, y + 28 * u);
+        path.lineTo(x + 24 * u, y + 35 * u);
+        path.close();
+        fill.setColor(ACCENT);
+        c.drawPath(path, fill);
     }
 
     /** A cartridge-shaped tile with the game's initial. */
