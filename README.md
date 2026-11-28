@@ -4,7 +4,7 @@ A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Came
 
 **Status: Phases 0–5 done in the emulator; not yet tried on a real camera, no sound yet.** Games run at full speed in the emulated camera with gpSP's ARM recompiler, are played with the camera's buttons, and keep battery saves and save states on the memory card. [PLAN.md](PLAN.md) has the design and every phase's results; [AGENTS.md](AGENTS.md) has the working rules, the commands and the platform facts.
 
-![Game list, emulator menu, a game with the speed overlay, and the self-test, as the camera's 16:9 panel shows them](docs/ui.png)
+![Game list, emulator menu, a game with the speed overlay, and the controls page, as the camera's 16:9 panel shows them](docs/ui.png)
 
 ## How it works
 
@@ -13,7 +13,7 @@ A small Android activity owns the camera's LCD and buttons. A native library hol
 ## Using it
 
 1. Build it (below) or take a built `A6KGBA.apk`, and install it like any PlayMemories app with [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) (`pmca-console.py install -f A6KGBA.apk`).
-2. Copy games to a folder `GBA` at the root of the memory card (subfolders one level down work too). The camera sees only short 8.3 file names; the app shows each game's title from its header, so long names are fine but short ones are tidier.
+2. Copy games to a folder `GBA` at the root of the memory card (subfolders one level down work too). The `._` files macOS leaves next to copied files are ignored. The camera sees only short 8.3 file names; the app shows each game's title from its header, so long names are fine but short ones are tidier.
 3. On the camera: MENU → Application → Application List → A6K GBA.
 
 | Camera | Game |
@@ -25,10 +25,10 @@ A small Android activity owns the camera's LCD and buttons. A native library hol
 | Fn | Select |
 | Top dial, rear wheel | L / R (a short press per click) |
 | Trash (hold) | Fast-forward |
-| Playback | Emulator menu: resume, save/load state (2 slots), scale, frame skip, recompiler, speed display, other game, quit |
+| Playback | Emulator menu: resume, save and load state (2 slots), scale, frame skip, recompiler, speed overlay, controls, other game, quit |
 | MENU | Save and quit |
 
-In the menus: d-pad to move, left/right to change a value, shutter or AEL to choose, Playback or C1 to go back.
+In the menus: d-pad to move, left/right to change a value (on Save state and Load state it picks the slot), shutter or AEL to choose, Playback or C1 to go back. The same table is in the app: press Fn in the game list, or choose Controls in the emulator menu.
 
 On the card, under `GBA/`: `saves/NAME.sav` (battery saves, 128 KB, written about 2 s after the game saves and when pausing), `states/NAME.st1`, `.st2`, `gbacam.cfg` (settings), `keys.cfg` (optional remapping, one `SCANCODE ACTION` per line; scan codes in AGENTS.md), `gbacam.log` and `gbacam.old` (this and the previous session's log; there is no adb on the camera). gpSP looks for a `gba_bios.bin` in `GBA/` and otherwise uses its built-in open BIOS (only the built-in one has been tried).
 
