@@ -39,15 +39,20 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
     static final String TAG = "gbacam";
     static final int W = 640, H = 480;
 
-    static final int MODE_BUSY = 0, MODE_LIST = 1, MODE_GAME = 2, MODE_MENU = 3, MODE_REPORT = 4;
+    static final int MODE_BUSY = 0, MODE_LIST = 1, MODE_GAME = 2, MODE_MENU = 3, MODE_REPORT = 4, MODE_CONTROLS = 5;
 
     // Queued actions, run on the render thread.
     static final int ACT_NONE = 0, ACT_START_GAME = 1, ACT_OPEN_MENU = 2, ACT_RESUME = 3,
             ACT_STATE_SAVE = 4, ACT_STATE_LOAD = 5, ACT_TO_LIST = 6, ACT_QUIT = 7, ACT_APPLY = 8;
 
-    // The menu's items in menuKey() order; Ui draws them with section headings (ROW_LABELS).
-    static final String[] MENU_ITEMS = { "Resume", "Save state 1", "Save state 2", "Load state 1",
-            "Load state 2", "Scale", "Frame skip", "Recompiler", "Show speed", "Choose another game", "Quit" };
+    // The emulator menu, in menuKey() order.
+    static final String[] MENU_ITEMS = { "Resume", "Save state", "Load state", "Scale", "Frame skip",
+            "Recompiler", "Speed overlay", "Controls", "Choose another game", "Quit" };
+    static final String[][] CONTROLS = {
+        { "D-PAD", "D-pad" }, { "SHUTTER", "A" }, { "C1", "B" }, { "AEL", "Start" }, { "FN", "Select" },
+        { "DIAL / WHEEL", "L and R (one press per click)" }, { "TRASH (HOLD)", "Fast-forward" },
+        { "PLAYBACK", "Emulator menu" }, { "MENU", "Save and quit" },
+    };
 
     private static final String[] CARD_CANDIDATES = {
         "/sdcard", "/mnt/sdcard", "/mnt/sdcard0", "/mnt/sdcard1", "/mnt/ext_card", "/mnt/card",
@@ -68,7 +73,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
     private String[] slotInfo = { "", "Empty", "Empty" };   // save-state slots 1, 2
     private boolean loadedDynarec;
     private int action = ACT_NONE, actionArg;
-    private int listSel, listTop, menuSel;
+    private int listSel, listTop, menuSel, stateSlot = 1, controlsReturn = MODE_LIST;
     private String status = "";
     private String report = "";
     private int redraw = 3;              // frames to draw (the surface rotates 2-3 buffers)
@@ -214,7 +219,18 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
 
     private static boolean isRom(File f) {
         String n = f.getName().toLowerCase();
-        return f.isFile() && (n.endsWith(".gba") || n.endsWith(".agb"));
+        return f.isFile() && (n.endsWith(".gba") || n.endsWith(".agb")) && !isAppleDouble(f);
+    }
+
+    /** "._NAME" files macOS leaves on FAT cards; the camera sees them as _NAME~1.GBA. */
+    private static boolean isAppleDouble(File f) {
+        byte[] b = new byte[4];
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            int n = in.read(b);
+            in.close();
+            return n == 4 && b[0] == 0 && b[1] == 5 && b[2] == 0x16 && b[3] == 7;
+        } catch (Throwable t) { return false; }
     }
 
     /** Games in /GBA and one folder level below it (not the app's own folders). */
@@ -505,24 +521,16 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         Ui.end(c);
     }
 
-    // Menu rows as shown: sections between the items. ROW_ITEM maps each shown row to
-    // the item index menuKey() works with (-1 for a section heading).
-    private static final String[] ROW_LABELS = { "Resume", "SAVE STATES", "Save to slot 1", "Save to slot 2",
-            "Load slot 1", "Load slot 2", "DISPLAY AND SPEED", "Scale", "Frame skip", "Recompiler",
-            "Speed overlay", "GAME", "Choose another game", "Quit" };
-    private static final int[] ROW_ITEM = { 0, -1, 1, 2, 3, 4, -1, 5, 6, 7, 8, -1, 9, 10 };
-
     private static final String[] SCALE_LABELS = { "Aspect", "Integer", "Stretch" };
     private static final String[] SKIP_LABELS = { "Auto", "Off", "1", "2", "3" };
 
     private String menuValue(int item) {
         switch (item) {
-        case 1: case 3: return slotInfo[1];
-        case 2: case 4: return slotInfo[2];
-        case 5: return SCALE_LABELS[settings.scale];
-        case 6: return SKIP_LABELS[settings.skip];
-        case 7: return (settings.dynarec ? "On" : "Off") + (settings.dynarec != loadedDynarec ? " (next game)" : "");
-        case 8: return settings.showSpeed ? "On" : "Off";
+        case 1: case 2: return "Slot " + stateSlot + "  \u00B7  " + slotInfo[stateSlot];
+        case 3: return SCALE_LABELS[settings.scale];
+        case 4: return SKIP_LABELS[settings.skip];
+        case 5: return (settings.dynarec ? "On" : "Off") + (settings.dynarec != loadedDynarec ? " (next game)" : "");
+        case 6: return settings.showSpeed ? "On" : "Off";
         default: return null;
         }
     }
@@ -547,19 +555,19 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
             break;
         }
         case MODE_MENU: {
-            String[] values = new String[ROW_LABELS.length];
-            int[] kinds = new int[ROW_LABELS.length];
-            int sel = 0;
-            for (int i = 0; i < ROW_LABELS.length; i++) {
-                int item = ROW_ITEM[i];
-                kinds[i] = item < 0 ? Ui.ROW_SECTION : (item >= 5 && item <= 8) ? Ui.ROW_VALUE : Ui.ROW_ACTION;
-                values[i] = item < 0 ? null : menuValue(item);
-                if (item == menuSel) sel = i;
+            String[] values = new String[MENU_ITEMS.length];
+            int[] kinds = new int[MENU_ITEMS.length];
+            for (int i = 0; i < MENU_ITEMS.length; i++) {
+                kinds[i] = (i >= 1 && i <= 6) ? Ui.ROW_VALUE : Ui.ROW_ACTION;
+                values[i] = menuValue(i);
             }
             String game = current != null ? titleOf(current) : "";
-            Ui.menu(c, game, ROW_LABELS, values, kinds, sel, status);
+            Ui.menu(c, game, MENU_ITEMS, values, kinds, menuSel, status);
             break;
         }
+        case MODE_CONTROLS:
+            Ui.controls(c, CONTROLS, null);
+            break;
         case MODE_REPORT:
             Ui.report(c, report);
             break;
@@ -585,6 +593,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
             case MODE_LIST: if (down) listKey(sc); break;
             case MODE_MENU: if (down) menuKey(sc); break;
             case MODE_REPORT: if (!down) { mode = MODE_LIST; redraw = 3; } break;
+            case MODE_CONTROLS: if (down) { mode = controlsReturn; redraw = 3; } break;
             default: break;
             }
         }
@@ -614,6 +623,7 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         else if (sc == KeyMap.SC_LEFT && n > 0) listSel = Math.max(0, listSel - 12);
         else if (sc == KeyMap.SC_RIGHT && n > 0) listSel = Math.min(n - 1, listSel + 12);
         else if (KeyMap.isConfirm(sc) && n > 0) queue(ACT_START_GAME, listSel);
+        else if (sc == KeyMap.SC_FN) { controlsReturn = MODE_LIST; mode = MODE_CONTROLS; }
         else if (sc == KeyMap.SC_MENU || sc == KeyMap.SC_MENU2) queue(ACT_QUIT, 0);
         redraw = 3;
     }
@@ -629,14 +639,17 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
             if (dir == 0) dir = 1;
             switch (menuSel) {
             case 0: if (KeyMap.isConfirm(sc)) queue(ACT_RESUME, 0); break;
-            case 1: case 2: if (KeyMap.isConfirm(sc)) queue(ACT_STATE_SAVE, menuSel); break;
-            case 3: case 4: if (KeyMap.isConfirm(sc)) queue(ACT_STATE_LOAD, menuSel - 2); break;
-            case 5: settings.scale = (settings.scale + 3 + dir) % 3; queue(ACT_APPLY, 0); break;
-            case 6: settings.skip = (settings.skip + 5 + dir) % 5; queue(ACT_APPLY, 0); break;
-            case 7: settings.dynarec = !settings.dynarec; queue(ACT_APPLY, 0); break;
-            case 8: settings.showSpeed = !settings.showSpeed; queue(ACT_APPLY, 0); break;
-            case 9: if (KeyMap.isConfirm(sc)) queue(ACT_TO_LIST, 0); break;
-            case 10: if (KeyMap.isConfirm(sc)) queue(ACT_QUIT, 0); break;
+            case 1: case 2:
+                if (KeyMap.isConfirm(sc)) queue(menuSel == 1 ? ACT_STATE_SAVE : ACT_STATE_LOAD, stateSlot);
+                else stateSlot = 3 - stateSlot;
+                break;
+            case 3: settings.scale = (settings.scale + 3 + dir) % 3; queue(ACT_APPLY, 0); break;
+            case 4: settings.skip = (settings.skip + 5 + dir) % 5; queue(ACT_APPLY, 0); break;
+            case 5: settings.dynarec = !settings.dynarec; queue(ACT_APPLY, 0); break;
+            case 6: settings.showSpeed = !settings.showSpeed; queue(ACT_APPLY, 0); break;
+            case 7: if (KeyMap.isConfirm(sc)) { controlsReturn = MODE_MENU; mode = MODE_CONTROLS; } break;
+            case 8: if (KeyMap.isConfirm(sc)) queue(ACT_TO_LIST, 0); break;
+            case 9: if (KeyMap.isConfirm(sc)) queue(ACT_QUIT, 0); break;
             }
         }
         redraw = 3;

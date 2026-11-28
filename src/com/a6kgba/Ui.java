@@ -141,12 +141,12 @@ final class Ui {
 
     /** A keycap with a button name, followed by what it does. Returns the end x. */
     static float hint(Canvas c, String key, String what, float x, float yMid) {
-        float w = width(key, 12, true) + 16;
-        round(c, x, yMid - 11, x + w, yMid + 11, 6, 0xFF232C48);
-        outline(c, x + 0.5f, yMid - 10.5f, x + w - 0.5f, yMid + 10.5f, 6, 0xFF3A4570, 1);
-        label(c, key, x + 8, yMid + 4.5f, 12, TEXT, true);
-        float tw = label(c, what, x + w + 8, yMid + 5, 14, TEXT_DIM, false);
-        return x + w + 8 + tw + 22;
+        float w = width(key, 15, true) + 18;
+        round(c, x, yMid - 14, x + w, yMid + 14, 7, 0xFF232C48);
+        outline(c, x + 0.5f, yMid - 13.5f, x + w - 0.5f, yMid + 13.5f, 7, 0xFF3A4570, 1);
+        label(c, key, x + 9, yMid + 5.5f, 15, TEXT, true);
+        float tw = label(c, what, x + w + 9, yMid + 6.5f, 18, TEXT_DIM, false);
+        return x + w + 9 + tw + 24;
     }
 
     /** A check mark (ok = true) or a cross, drawn: the camera's font has neither glyph. */
@@ -203,9 +203,9 @@ final class Ui {
     // ---------------------------------------------------------------- screens
 
     static void header(Canvas c, String title, String right) {
-        logo(c, 28, 18, 34);
-        label(c, title, 74, 44, 25, TEXT, true);
-        if (right != null) labelRight(c, right, LW - 30, 42, 15, TEXT_DIM, false);
+        logo(c, 28, 16, 38);
+        label(c, title, 78, 45, 29, TEXT, true);
+        if (right != null) labelRight(c, right, LW - 30, 43, 18, TEXT_DIM, false);
         fill.setColor(LINE);
         c.drawRect(24, 66, LW - 24, 67, fill);
     }
@@ -226,19 +226,19 @@ final class Ui {
             labelCenter(c, "Copy .gba files into the GBA folder", LW / 2, 284, 16, TEXT_DIM, false);
             labelCenter(c, "at the root of the memory card.", LW / 2, 306, 16, TEXT_DIM, false);
         }
-        final float y0 = 82, rowH = 50;
+        final float y0 = 80, rowH = 70;
         for (int i = top; i < Math.min(titles.length, top + rows); i++) {
             float y = y0 + (i - top) * rowH;
             boolean on = i == sel;
             if (on) accentBar(c, 24, y, LW - 40, y + rowH - 6, 12);
-            cartridge(c, 38, y + 7, titles[i], on);
+            cartridge(c, 40, y + 17, titles[i], on);
             float bx = LW - 56;
-            if ((badges[i] & 2) != 0) bx -= pill(c, "STATE", bx - width("STATE", 11, true) - 14, y + 22,
+            if ((badges[i] & 2) != 0) bx -= pill(c, "STATE", bx - width("STATE", 11, true) - 14, y + 32,
                     on ? 0xFFFFFFFF : WARN, on) + 6;
-            if ((badges[i] & 1) != 0) pill(c, "SAVE", bx - width("SAVE", 11, true) - 14, y + 22,
+            if ((badges[i] & 1) != 0) pill(c, "SAVE", bx - width("SAVE", 11, true) - 14, y + 32,
                     on ? 0xFFFFFFFF : GOOD, on);
-            label(c, fit(titles[i], 470, 21, true), 86, y + 22, 21, on ? 0xFFFFFFFF : TEXT, true);
-            label(c, files[i], 86, y + 39, 12, on ? 0xCCFFFFFF : TEXT_FAINT, false);
+            label(c, fit(titles[i], 520, 26, true), 92, y + 31, 26, on ? 0xFFFFFFFF : TEXT, true);
+            label(c, files[i], 92, y + 53, 15, on ? 0xCCFFFFFF : TEXT_FAINT, false);
         }
         if (titles.length > rows) {                     // scrollbar
             float trackTop = y0, trackBot = y0 + rows * rowH - 6;
@@ -248,15 +248,15 @@ final class Ui {
             round(c, LW - 30, t, LW - 26, t + h, 2, TEXT_DIM);
         }
         if (status != null && status.length() > 0) toast(c, status, BAD);
-        footer(c, new String[] { "▲▼", "Choose", "SHUTTER", "Play", "MENU", "Quit" }, folder);
+        footer(c, new String[] { "▲▼", "Choose", "SHUTTER", "Play", "FN", "Controls", "MENU", "Quit" }, null);
     }
 
     static void footer(Canvas c, String[] pairs, String right) {
         fill.setColor(LINE);
-        c.drawRect(24, LH - 46, LW - 24, LH - 45, fill);
+        c.drawRect(24, LH - 50, LW - 24, LH - 49, fill);
         float x = 28;
-        for (int i = 0; i + 1 < pairs.length; i += 2) x = hint(c, pairs[i], pairs[i + 1], x, LH - 23);
-        if (right != null) labelRight(c, right, LW - 30, LH - 18, 13, TEXT_FAINT, false);
+        for (int i = 0; i + 1 < pairs.length; i += 2) x = hint(c, pairs[i], pairs[i + 1], x, LH - 25);
+        if (right != null) labelRight(c, right, LW - 30, LH - 19, 15, TEXT_FAINT, false);
     }
 
     static void toast(Canvas c, String s, int color) {
@@ -270,54 +270,68 @@ final class Ui {
     static final int ROW_ACTION = 0, ROW_VALUE = 1, ROW_SECTION = 2;
 
     /**
-     * The emulator menu over the dimmed game. labels/values/kinds are parallel; sel is an
-     * index into them (never a section).
+     * The emulator menu over the dimmed game: one row per item, large type. kinds[i] is
+     * ROW_ACTION or ROW_VALUE (value with arrows); values[i] may be null.
      */
     static void menu(Canvas c, String game, String[] labels, String[] values, int[] kinds, int sel, String status) {
         fill.setColor(0xD0060912);
         c.drawRect(0, 0, LW, LH, fill);
-        final float x0 = 226, x1 = LW - 226, top = 16, bottom = LH - 16;
-        round(c, x0 + 4, top + 6, x1 + 4, bottom + 6, 18, 0x66000000);     // shadow
+        final float x0 = 96, x1 = LW - 96, top = 8, bottom = LH - 8;
         round(c, x0, top, x1, bottom, 18, PANEL);
         outline(c, x0 + 0.5f, top + 0.5f, x1 - 0.5f, bottom - 0.5f, 18, PANEL_EDGE, 1);
 
-        label(c, "PAUSED", x0 + 24, top + 26, 11, ACCENT, true);
-        label(c, fit(game, x1 - x0 - 48, 18, true), x0 + 24, top + 47, 18, TEXT, true);
+        label(c, "PAUSED", x0 + 26, top + 28, 14, ACCENT, true);
+        labelRight(c, fit(game, x1 - x0 - 160, 22, true), x1 - 26, top + 30, 22, TEXT, true);
         fill.setColor(LINE);
-        c.drawRect(x0 + 18, top + 58, x1 - 18, top + 59, fill);
+        c.drawRect(x0 + 18, top + 44, x1 - 18, top + 45, fill);
 
-        final float rowH = 25, sectionH = 19;
-        float y = top + 64;
+        final float rowH = 37;
+        float y = top + 52;
         for (int i = 0; i < labels.length; i++) {
-            if (kinds[i] == ROW_SECTION) {
-                label(c, labels[i], x0 + 24, y + 14, 10, TEXT_FAINT, true);
-                y += sectionH;
-                continue;
-            }
             boolean on = i == sel;
-            if (on) accentBar(c, x0 + 12, y, x1 - 12, y + rowH - 2, 9);
-            label(c, labels[i], x0 + 26, y + 17, 15, on ? 0xFFFFFFFF : TEXT, on);
+            if (on) accentBar(c, x0 + 12, y, x1 - 12, y + rowH - 3, 11);
+            label(c, labels[i], x0 + 30, y + 25, 21, on ? 0xFFFFFFFF : TEXT, on);
             if (values[i] != null) {
                 int vc = on ? 0xFFFFFFFF : TEXT_DIM;
                 if (kinds[i] == ROW_VALUE) {
-                    float vw = width(values[i], 14, true);
-                    triangle(c, x1 - 34, y + 11.5f, 4.5f, true, on ? 0xFFFFFFFF : TEXT_FAINT);
-                    labelRight(c, values[i], x1 - 42, y + 16.5f, 14, vc, true);
-                    triangle(c, x1 - 50 - vw - 6, y + 11.5f, 4.5f, false, on ? 0xFFFFFFFF : TEXT_FAINT);
+                    float vw = width(values[i], 19, true);
+                    triangle(c, x1 - 38, y + 17, 6, true, on ? 0xFFFFFFFF : TEXT_FAINT);
+                    labelRight(c, values[i], x1 - 48, y + 24, 19, vc, true);
+                    triangle(c, x1 - 58 - vw - 8, y + 17, 6, false, on ? 0xFFFFFFFF : TEXT_FAINT);
                 } else {
-                    labelRight(c, values[i], x1 - 26, y + 16.5f, 13, vc, false);
+                    labelRight(c, values[i], x1 - 30, y + 24, 18, vc, false);
                 }
             }
             y += rowH;
         }
+        float fy = bottom - 20;
         if (status != null && status.length() > 0) {
-            labelCenter(c, status, LW / 2, bottom - 14, 14, status.startsWith("No ") || status.startsWith("Could")
+            labelCenter(c, status, LW / 2, fy + 7, 19, status.startsWith("No ") || status.startsWith("Could")
                     ? BAD : GOOD, true);
         } else {
-            float hx = x0 + 22;
-            hx = hint(c, "◀▶", "Change", hx, bottom - 20);
-            hint(c, "PLAYBACK", "Back", hx, bottom - 20);
+            float hx = x0 + 24;
+            hx = hint(c, "\u25C0\u25B6", "Change", hx, fy);
+            hint(c, "PLAYBACK", "Back", hx, fy);
         }
+    }
+
+    /** The controls page: rows of {camera button, what it does}. */
+    static void controls(Canvas c, String[][] rows, String backKey) {
+        background(c);
+        header(c, "Controls", null);
+        float y = 84;
+        final float rowH = 37, keyX = 70, arrowX = 352, textX = 392;
+        for (int i = 0; i < rows.length; i++) {
+            if (i % 2 == 0) round(c, 40, y - 4, LW - 40, y + rowH - 6, 8, 0x0FFFFFFF);
+            float w = width(rows[i][0], 17, true) + 22;
+            round(c, keyX, y + 1, keyX + w, y + 29, 7, 0xFF232C48);
+            outline(c, keyX + 0.5f, y + 1.5f, keyX + w - 0.5f, y + 28.5f, 7, 0xFF3A4570, 1);
+            label(c, rows[i][0], keyX + 11, y + 21, 17, TEXT, true);
+            triangle(c, arrowX, y + 15, 6, true, ACCENT);
+            label(c, rows[i][1], textX, y + 23, 21, TEXT, false);
+            y += rowH;
+        }
+        footer(c, new String[] { "ANY KEY", "Back" }, "Remap buttons in GBA/keys.cfg");
     }
 
     static void busy(Canvas c, String title, String detail) {
