@@ -19,3 +19,6 @@ roms/
 *.nand
 
 .DS_Store
+
+# emulator test state made by tools/emu.py
+.emu/

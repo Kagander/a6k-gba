@@ -2,7 +2,9 @@
 
 A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Camera App (Android 2.3.7, ARMv7). It is developed and tested against the [A6K Emulator](https://github.com/Kagander/a6k-emulator) before it goes on a real camera.
 
-**Status: planning.** Nothing is built yet. [PLAN.md](PLAN.md) holds the design and the phases; [AGENTS.md](AGENTS.md) holds the working rules and the facts collected so far.
+**Status: Phase 0 done.** The toolchain builds a test app that runs in the emulator: a test pattern, a button log and platform probes. No GBA core yet. [PLAN.md](PLAN.md) holds the design and the phases; [AGENTS.md](AGENTS.md) holds the working rules, the build and test commands, and the measurements.
+
+![Phase 0 test app in the emulator](docs/phase0-emulator.png)
 
 ## Idea in one paragraph
 

@@ -26,7 +26,7 @@ Decisions and the reasons for them:
 3. **Core: gpSP ([libretro/gpsp](https://github.com/libretro/gpsp)) first.** A Cortex-A5 is slow, and gpSP's ARM dynamic recompiler was written for this class of CPU. **Check:** that the libretro fork still has the ARMv7 dynarec, an interpreter-only build option, RGB565 output and a built-in replacement BIOS. **Fallback:** mGBA (libretro, MPL-2.0) is more accurate and has no dynarec; use it for the host test runner if gpSP's interpreter does not build on macOS arm64, and measure it on the camera in Phase 3 before ruling it out.
 4. **Emulation and display on separate threads.** `lockCanvas` waits about 17 ms for the panel, so the panel shows about 30 frames per second while a GBA produces 59.73. The emulation thread runs the core at GBA speed against `CLOCK_MONOTONIC` and publishes the latest finished frame; the display thread takes whatever is newest. Rendering is skipped for frames nobody will show (frame skip 1 by default, automatic increase when the emulation thread falls behind).
 5. **Scaling in C into a 640x480 RGB565 bitmap.** The panel's pixels are 4/3 as wide as they are high, so a correct 3:2 picture is **540x480**: exactly 3x vertically, 2.25x horizontally (every 4 source pixels become 9, through a 540-entry column table). Offer three modes: aspect (540x480, default), integer (480x320), stretch (640x480). **Check** the pixel shape on a real camera with a circle test pattern; the 4/3 figure comes from the emulator's 16:9 presentation.
-6. **Everything large on the card.** ROMs are mapped read-only from the card (`mmap`), not copied into the Java heap. Saves are written to the card when the game changes them (debounced, about 2 s after the last write), on pause and on exit, through a temporary file and `rename`, because the camera can lose power or shut itself down at any time.
+6. **Everything large on the card.** ROMs are mapped read-only from the card (`mmap`), not copied into the Java heap (its limit is 24 MB, and Android reports only a few MB free). Saves are written to the card when the game changes them (debounced, about 2 s after the last write), on pause and on exit, through a temporary file, `fsync` and `rename`, because the camera can lose power or shut itself down at any time.
 7. **Sound last, and optional.** `AudioTrack` in streaming mode fed from the core's sample batches. The app must run correctly when the track fails to open or blocks, since the emulator may not model audio and the real camera is untested.
 
 ### Controls (first proposal)
@@ -56,7 +56,7 @@ Each phase ends with something observable. Write the result (date, what was meas
 
 ### Phase 0 — Toolchain and a test app on the LCD
 
-Status: not started.
+Status: **done 2026-11-28, in the emulator.** `setup.sh`, `build.sh` and `tools/emu.py` work on this Mac. The test app installs through Sony-PMCA-RE over the virtual cable and starts from the Application menu. It draws the pattern at 28 fps through the RGB565 path, logs every button's scan code, and quits with MENU. Probes: generated code runs (RWX and W^X), 4 cores, no NEON in the emulated CPU, 204 MB RAM with little free, `AudioTrack` consumed at about real time. Details in AGENTS.md, "Measured in the emulator". Screendump: [docs/phase0-emulator.png](docs/phase0-emulator.png).
 
 - `setup.sh` for macOS: NDK r16b (`android-ndk-r16b-darwin-x86_64.zip`, about 800 MB, x86_64 only, runs under Rosetta), build-tools 30.0.3 for macOS, an API 28 `android.jar`, Sony-PMCA-RE with the socket backend patch from `a6k-emulator/a6000-qemu/tools/pmca-socket/`. Everything goes into the ignored `toolchain/`. Tell the user the download sizes before running it.
 - `build.sh`: the six DoomCam stages. If r16b's host tools fail under Rosetta, the fallback is Homebrew clang with `--target=armv7-none-linux-androideabi`, r16b's sysroot and `ld.lld`.
@@ -146,8 +146,8 @@ Done when: the checklist is filled in under this heading.
 | Risk | Sign | Answer |
 | --- | --- | --- |
 | The CPU is too slow even with the dynarec | Phase 4 log below 60 emulated frames per second | Higher frame skip, sound off, gpSP's idle-loop options; accept less than full speed for heavy games |
-| Apps may not map executable memory | Phase 0 probe fails | Interpreter only; then mGBA and gpSP's interpreter compete on speed alone |
-| Old NDK tools do not run on this macOS | `ndk-build` crashes under Rosetta | Homebrew clang with r16b's sysroot (Phase 0) |
+| Apps may not map executable memory | Phase 7 probe fails on the real camera (it passed in the emulator) | Interpreter only; then mGBA and gpSP's interpreter compete on speed alone |
+| The real chip has no NEON | `/proc/cpuinfo` on the camera | Already assumed: build with `-mfpu=vfpv3-d16` |
 | A symbol missing from Android 2.3's libc | `UnsatisfiedLinkError` at load | List imports with `readelf -Ws`, compare with the guest's `/android/system/lib/libc.so`, replace the calls |
 | The emulator's GPU or surface path misdraws the app | Black or wrong picture with correct log timings | Use the emulator's `A6K_P3D_LOG` and `A6K_SH_DUMP` aids; fix in a6k-emulator |
 | The camera shuts down mid-game | Lost progress | Debounced saves and atomic writes (design point 6); `APO/NO` broadcast |
