@@ -38,39 +38,45 @@ From the emulator workspace:
 - Launching an app headless (`monkey`, `am`) does not hand the display over; apps must be started from the camera's Application menu with button presses.
 - This Mac: Apple Silicon, Rosetta works, JDK 21 at `/usr/bin/java`, Homebrew `ld.lld` present. NDK r16b and build-tools 30.0.3 run under Rosetta (see below).
 
-## Build and test (Phase 0, 2026-11-28)
+## Build and test
 
 ```sh
-./setup.sh                                  # once: toolchain/ (about 940 MB download, 3 GB on disk)
-./build.sh                                  # -> A6KGBA.apk
-python3 tools/emu.py start                  # headless engine on clones in .emu/ (about 20 s to the shooting screen)
+./setup.sh                                  # once: toolchain/ (about 940 MB), gpSP pinned + patches/gpsp/*.patch
+./build.sh                                  # -> A6KGBA.apk (core with dynarec, frontend, app)
+tools/fetch-test-roms.sh                    # once: open test ROMs into roms/ (3 MB)
+host/test.sh                                # host checks, no emulator needed; --update after an intended change
+
+python3 tools/emu.py start                  # headless engine on clones in .emu/ (about 20-35 s to the shooting screen)
 python3 tools/emu.py install A6KGBA.apk     # Sony-PMCA-RE over the virtual USB cable, about 1 minute
-python3 tools/emu.py key menu               # then up / left / down / ok as needed, see below
+python3 tools/emu.py launch                 # starts the app; only right after an install (see below)
+python3 tools/emu.py key down shutter       # camera buttons (names in tools/emu.py); --hold MS, --gap MS
 python3 tools/emu.py shot .emu/x.png        # LCD screendump
-python3 tools/emu.py logcat gbacam          # new Android log lines with that tag
-python3 tools/emu.py stop; python3 tools/emu.py card-ls GBA
+python3 tools/emu.py logcat gbacam          # new Android log lines with that tag (--all for everything)
+python3 tools/emu.py stop
+tools/stage-card.sh [--selftest|--no-selftest]   # games (and the self-test) onto the card clone, VM stopped
+python3 tools/emu.py card-ls|card-put|card-get|card-rm ...                    # card clone, VM stopped
 ```
 
-Host tests (Phase 1), no emulator needed:
-
-```sh
-tools/fetch-test-roms.sh                    # once: jsmolka tests + two open-source games into roms/ (3 MB)
-host/test.sh                                # builds host/build/gbarun and runs all checks
-host/test.sh --update                       # after an intended core or frontend change: new frame hashes
-host/build/gbarun ROM --frames N --keys F --ppm OUT.ppm --scaled OUT640.ppm   # see the top of host/gbarun.c
-```
-
-- Code layout: `jni/frontend/` is portable C (libretro host, saves, states, scaler) shared by the app and `host/gbarun.c`; `jni/android/` is the JNI and Android side; `jni/core/gpsp` is the core, cloned and pinned by `setup.sh`, ignored by Git. Do not edit the core in place; if it needs a change, keep it as a patch file in this repository and apply it from `setup.sh`.
-- `host/expected-hashes.txt` pins what every test ROM shows after a fixed number of frames. A hash change after a frontend change is a bug unless it was intended; look at the PPMs before running `--update`.
-- `sips -s format png X.ppm --out X.png` turns runner output into images.
-
-- `tools/emu.py` runs the app bundle's engine (`a6k-emulator/A6K Emulator.app/Contents/Resources/Engine`) with the app's own arguments plus a QMP socket and `usb-socket=127.0.0.1:7653`. By default it clones (`cp -c`) `camera-before-doom-20261128-121023.nand` and `Virtual SD 4 GB before-capture-20261127.img` from the app's data folder into `.emu/`, never the live `camera.nand` or the card the app has open. `start --fresh` re-clones. It can run while the user's app is running.
-- Starting the app: MENU opens on the last used tab. From the Playback tab: `key up left` reaches the Application tab, `key down ok` opens Application List, the app is the first entry, `key ok` starts it. Screenshot between steps; the menu remembers its position.
+- Code layout: `jni/frontend/` is portable C (libretro host, saves, states, scaler) shared by the app and `host/gbarun.c`. `jni/android/` is the camera side: `emu_thread.c` (the only thread that calls the core: pacing, skip decisions, commands, self-test), `gbacam_jni.c` (JNI, log file, scaled blit), `probe.c`. `src/com/a6kgba/`: `GbaActivity` (list, game, menu; a render thread runs blocking actions), `Native`, `Settings`, `KeyMap`. `jni/core/gpsp` is cloned and pinned by `setup.sh` and ignored by Git; changes to it are patch files in `patches/gpsp/`, applied by `setup.sh`. Do not edit the core in place without also updating the patch (`git -C jni/core/gpsp diff > patches/gpsp/NNNN-name.patch`).
+- `host/expected-hashes.txt`: `ROM FRAMES KEYS HASH [DYNAREC_HASH]`. HASH is the interpreter's (Mac and camera must agree); DYNAREC_HASH is the camera's ARM recompiler where its timing makes the frame differ. A hash change after a frontend change is a bug unless intended; look at the PPMs before `--update`.
+- **On-camera self-test.** `tools/stage-card.sh --selftest` copies the expected hashes, ROMs and key scripts (renamed to 8.3) to `GBA/selftest/`. When `GBA/selftest/selftest.txt` exists the app runs it at start with both cores, shows a report and writes `GBA/selftest/result.txt`; a mismatching run also writes its last frame as `NAME.PPI` (interpreter) or `NAME.PPD` (dynarec), PPM data. Remove it with `--no-selftest`.
+- `tools/emu.py` runs the app bundle's engine (`a6k-emulator/A6K Emulator.app/Contents/Resources/Engine`) with the app's own arguments plus a QMP socket and `usb-socket=127.0.0.1:7653`. By default it clones (`cp -c`) `camera-before-doom-20261128-121023.nand` and `Virtual SD 4 GB before-capture-20261127.img` from the app's data folder into `.emu/`, never the live `camera.nand` or the card the app has open. `start --fresh` re-clones (and loses the installed app). It can run while the user's app is running.
+- Starting the app: right after an install the camera is on the shooting screen and MENU opens the Playback tab; `emu.py launch` then does MENU, up, left, down, OK, OK. Anywhere else MENU opens the last used tab: screenshot and navigate by hand (Application tab → Application List → the app is the first entry). The installer needs the camera on its shooting screen: quit the app (MENU) first, or it reports "No devices found".
+- **Never feed host keys as fast as possible to a game**: `emu.py key` holds 300 ms and waits 1200 ms by default; av-cam samples buttons every ~43 ms.
 - **ndk-build** r16b refuses an arm64 host. `build.sh` runs it through `arch -x86_64 /bin/bash`.
-- **d8 2.1.7 with JDK 21** crashes (`NullPointerException … String.length()`) on any inner or anonymous class: javac 21 gives their constructors a `MethodParameters` entry without a name. Use static nested classes and pass the outer object explicitly, or install a JDK 17.
-- The card file appears as `GBA/GBACAM.LOG` (8.3 upper case) when the image is mounted on the Mac.
+- **d8 2.1.7 with JDK 21** crashes (`NullPointerException … String.length()`) on any class with a `MethodParameters` attribute, which javac 21 writes for inner, anonymous and local classes and for bridge methods of generic interfaces (a `Comparator<File>`). Use static nested or top-level classes, pass the outer object explicitly, and use raw types for such interfaces. `build.sh` stops with the class names if one slips in.
+- gpSP's arm64 recompiler does not assemble on macOS (ELF-only directives), so the Mac runner is interpreter-only; recompiler checks run on the (emulated) camera.
 
-## Measured in the emulator (Phase 0, 2026-11-28)
+## The camera's card (FuFsys), found 2026-11-28
+
+`/proc/mounts`: `FuFsys /mnt/sdcard fuse.FuFsys rw,nosuid,nodev,relatime,...` — Sony's FAT driver in user space over FUSE. It is the stock firmware, so a real camera should behave the same.
+
+- **8.3 names only.** The camera sees `UCITY-~3.GBA` for `ucity-advance-v1.0.1.gba`, and names it creates come out upper case (`gbacam.log` → `GBACAM.LOG`, `saves` → `SAVES`). Lookups are case-insensitive. Long names that are not 8.3 cannot be opened under their long name. Every name the app creates is 8.3: `NAME.sav`, `NAME.st1/.st2`, `NAME.tmp`, `gbacam.cfg/.tmp/.log/.old`, `keys.cfg`. The game list shows the title from each ROM header (12 bytes at 0xA0).
+- **Rename onto an existing file fails.** Atomic writes therefore write `NAME.tmp`, fsync, close, try `rename`, and on failure delete the old file and rename again. Loading falls back to `NAME.tmp` when `NAME.ext` is missing (power lost between the two steps). Covered by a host test.
+- **A file's size reaches the card only on close.** A log kept open and fsynced after every line was still 0 bytes after a power-off. The log is opened, written, fsynced and closed per line.
+- Stopping QEMU (`emu.py stop`) after the app ran is like pulling the card mid-session: anything not closed is lost. Quit the app with MENU first when the card contents matter.
+
+## Measured in the emulator (Phases 0–5, 2026-11-28)
 
 These come from the test app on the emulator. The CPU features describe QEMU's Cortex-A5 model, not necessarily the real chip; the rest is the stock firmware's kernel and Android and should carry over.
 
@@ -81,7 +87,9 @@ These come from the test app on the emulator. The CPU features describe QEMU's C
 - **Audio** `AudioTrack` (32768 Hz, mono, 16 bit, streaming) initialises; minimum buffer 3042 bytes. Writing one second of samples took 1.5 s and the playback head advanced 28672 samples, so the emulator consumes audio at close to real time. Whether the real speaker plays it is unknown.
 - **Keys** (scan code, key code): up 103/19, down 108/20, left 105/21, right 106/22, centre 232/23, MENU 514/82, AEL 532/0, Fn 520/0, C1 622/0, C2/trash 595/0, Playback 207/0. Shutter half press sends 516 and 517 together; a full press sends 516, 517, 518; release sends the ups in the same order. The rear wheel (528 clockwise, 529 counter-clockwise) and the top dial (host `.` = 525, `,` = 526) send a down and an up about 10 ms apart per step, so a game key needs a minimum hold of its own. MOVIE was not pressed (the emulator does not model recording and the camera can hang).
 - **Key ownership.** With `dispatchKeyEvent` returning true for everything, no key (including centre, shutter and Playback) brought the camera UI up in the emulator. DoomCam reports that the centre button leaks on a real camera; keep it unmapped until Phase 7 checks it.
-- **MENU** → `finish()` returns to the camera's Application menu.
+- **MENU** → `finish()` returns to the camera's Application menu. The camera's power switch closes the app (the camera comes back on the shooting screen); `onPause` runs first and writes the battery save.
+- **Speed (QEMU on this Mac, not the camera):** Voxelburg gameplay 2.0–3.2 ms per frame with the recompiler, 9.6–14.1 ms with the interpreter; both hold 59.7–60.5 emulated fps. 26–29 frames a second reach the panel in "auto" skip. Sleeps overshoot by up to 10 ms (the guest kernel's 100 Hz tick).
+- **Memory:** gpSP allocates its ROM buffer (up to 32 x 1 MB) and a 10.5 MB JIT cache in `retro_init`. Before `fe_unload` also deinitialised after a failed load, every failed load leaked both and the camera ran out after about ten.
 - **Card writes.** `FileWriter.close()` reached the card image, but stopping QEMU right after a write may lose it: there is no `fsync`. Saves must call `FileDescriptor.sync()` (Phase 5).
 
 ## Not known yet

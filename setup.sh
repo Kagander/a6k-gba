@@ -69,5 +69,14 @@ if [ ! -d jni/core/gpsp ]; then
   git clone -q https://github.com/libretro/gpsp.git jni/core/gpsp
 fi
 ( cd jni/core/gpsp && git fetch -q origin "$GPSP_REV" 2>/dev/null; git checkout -q "$GPSP_REV" )
+# Our fixes to the core live in patches/gpsp/ and are applied here, never edited in place.
+for p in patches/gpsp/*.patch; do
+  [ -f "$p" ] || continue
+  if ( cd jni/core/gpsp && git apply --reverse --check "../../../$p" 2>/dev/null ); then
+    continue                                   # already applied
+  fi
+  ( cd jni/core/gpsp && git apply "../../../$p" ) || { echo "ERROR: $p does not apply"; exit 1; }
+  echo "applied $p"
+done
 
 echo "Setup done."

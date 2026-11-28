@@ -9,7 +9,11 @@ clones of a NAND and a card (never the user's working files), and talks to it ov
   emu.py shot OUT.png                                  LCD screendump
   emu.py logcat [TAG] [--all]                          Android log ring (new lines only unless --all)
   emu.py install APK                                   Sony-PMCA-RE over the virtual USB cable
-  emu.py card-ls [PATH]                                list files on the card (the VM must be stopped)
+  emu.py launch                                        start the first app (right after install)
+  emu.py card-ls [PATH] [-R]                           list files on the card (the VM must be stopped)
+  emu.py card-put FILE... [--dest GBA/x]               copy files onto the card (VM stopped)
+  emu.py card-get PATH OUT                             copy a file off the card (VM stopped)
+  emu.py card-rm PATH...                               delete from the card (VM stopped)
   emu.py stop
 
 Button names: up down left right ok menu play ael fn c1 c2 half shutter wheel+ wheel-
@@ -90,7 +94,7 @@ def start(a):
                 os.remove(dst)
             subprocess.run(["cp", "-c", src, dst], check=True)   # APFS clone: instant, no space
             print(f"cloned {src} -> {dst}")
-    for s in ("qmp.sock", "shell.sock"):
+    for s in ("qmp.sock", "shell.sock", "logcat.last"):   # a new boot restarts log times
         if os.path.exists(path(s)):
             os.remove(path(s))
     e = lambda n: os.path.join(ENGINE, n)
@@ -137,6 +141,14 @@ def key(a):
         time.sleep(a.hold / 1000)
         q.key(code, False)
         time.sleep(a.gap / 1000)
+
+def launch(a):
+    """Starts the first app in the Application List. Only valid where an install leaves
+    the camera: on the shooting screen, with MENU opening on the Playback tab."""
+    q = QMP()
+    steps = [("m", 3.0), ("up", 1.2), ("left", 1.2), ("down", 1.2), ("ret", 8.0), ("ret", 0)]
+    for code, wait in steps:
+        q.key(code, True); time.sleep(0.3); q.key(code, False); time.sleep(wait)
 
 def write_png(ppm, out):
     data = open(ppm, "rb").read()
@@ -203,18 +215,59 @@ def install(a):
                        cwd=pmca, env=env)
     sys.exit(r.returncode)
 
-def card_ls(a):
+def mount_card(readonly):
     if running_pid():
         sys.exit("stop the VM first: the card image is open")
-    out = subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-imagekey",
-                          "diskimage-class=CRawDiskImage", path("card.img")],
-                         capture_output=True, text=True, check=True).stdout
+    args = ["hdiutil", "attach", "-nobrowse", "-imagekey", "diskimage-class=CRawDiskImage"]
+    if readonly:
+        args.append("-readonly")
+    out = subprocess.run(args + [path("card.img")], capture_output=True, text=True, check=True).stdout
     mount = [l.split("\t")[-1] for l in out.splitlines() if "/Volumes/" in l][0]
-    dev = out.split()[0]
+    return mount, out.split()[0]
+
+def unmount_card(mount, dev, clean):
+    if clean:
+        # Folders and AppleDouble files macOS leaves on a FAT volume.
+        for junk in (".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems"):
+            subprocess.run(["rm", "-rf", os.path.join(mount, junk)])
+        subprocess.run(["find", mount, "-name", "._*", "-delete"])
+    subprocess.run(["hdiutil", "detach", dev], capture_output=True, check=True)
+
+def card_ls(a):
+    mount, dev = mount_card(True)
     try:
-        subprocess.run(["ls", "-la", os.path.join(mount, a.sub)])
+        subprocess.run(["ls", "-laR" if a.recursive else "-la", os.path.join(mount, a.sub)])
     finally:
-        subprocess.run(["hdiutil", "detach", dev], capture_output=True)
+        unmount_card(mount, dev, False)
+
+def card_put(a):
+    mount, dev = mount_card(False)
+    try:
+        dest = os.path.join(mount, a.dest)
+        os.makedirs(dest, exist_ok=True)
+        for src in a.files:
+            # -X: no extended attributes, so no ._ AppleDouble files on the FAT card.
+            subprocess.run(["cp", "-RX", src, dest], check=True)
+            print(f"{src} -> card:/{a.dest}")
+    finally:
+        unmount_card(mount, dev, True)
+
+def card_get(a):
+    mount, dev = mount_card(True)
+    try:
+        subprocess.run(["cp", "-RX", os.path.join(mount, a.src), a.out], check=True)
+        print(f"card:/{a.src} -> {a.out}")
+    finally:
+        unmount_card(mount, dev, False)
+
+def card_rm(a):
+    mount, dev = mount_card(False)
+    try:
+        for p in a.paths:
+            subprocess.run(["rm", "-rf", os.path.join(mount, p)], check=True)
+            print(f"removed card:/{p}")
+    finally:
+        unmount_card(mount, dev, True)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -227,10 +280,16 @@ def main():
     s = sub.add_parser("key"); s.set_defaults(fn=key); s.add_argument("names", nargs="+")
     s.add_argument("--hold", type=int, default=300); s.add_argument("--gap", type=int, default=1200)
     s = sub.add_parser("shot"); s.set_defaults(fn=shot); s.add_argument("out")
+    sub.add_parser("launch").set_defaults(fn=launch)
     s = sub.add_parser("logcat"); s.set_defaults(fn=logcat); s.add_argument("tag", nargs="?")
     s.add_argument("--all", action="store_true")
     s = sub.add_parser("install"); s.set_defaults(fn=install); s.add_argument("apk")
     s = sub.add_parser("card-ls"); s.set_defaults(fn=card_ls); s.add_argument("sub", nargs="?", default="")
+    s.add_argument("-R", dest="recursive", action="store_true")
+    s = sub.add_parser("card-put"); s.set_defaults(fn=card_put)
+    s.add_argument("files", nargs="+"); s.add_argument("--dest", default="GBA")
+    s = sub.add_parser("card-get"); s.set_defaults(fn=card_get); s.add_argument("src"); s.add_argument("out")
+    s = sub.add_parser("card-rm"); s.set_defaults(fn=card_rm); s.add_argument("paths", nargs="+")
     a = ap.parse_args()
     a.fn(a)
 

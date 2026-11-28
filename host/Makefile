@@ -6,7 +6,8 @@ ROOT     := $(abspath ..)
 CORE_DIR := $(ROOT)/jni/core/gpsp
 FE_DIR   := $(ROOT)/jni/frontend
 OUT      := build
-
+# Interpreter only: gpSP's arm64 recompiler stub uses ELF-only directives and does not
+# assemble on macOS.
 HAVE_DYNAREC :=
 include $(CORE_DIR)/Makefile.common
 

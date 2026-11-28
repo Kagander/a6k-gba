@@ -30,15 +30,16 @@ run_hash() { # rom frames keys
 }
 if [ "${1:-}" = --update ]; then
   tmp=$(mktemp)
-  while read -r rom frames keys _; do
-    case "$rom" in ''|'#'*) echo "$rom $frames $keys" >> "$tmp"; continue;; esac
-    echo "$rom $frames $keys $(run_hash "$rom" "$frames" "$keys")" >> "$tmp"
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) echo "$line" >> "$tmp"; continue;; esac
+    read -r rom frames keys _ drc <<< "$line"
+    echo "$rom $frames $keys $(run_hash "$rom" "$frames" "$keys")${drc:+ $drc}" >> "$tmp"
   done < "$EXPECTED"
   mv "$tmp" "$EXPECTED"
   cat "$EXPECTED"
   exit 0
 fi
-while read -r rom frames keys want; do
+while read -r rom frames keys want _; do
   case "$rom" in ''|'#'*) continue;; esac
   if [ ! -f "$rom" ]; then bad "missing $rom (run tools/fetch-test-roms.sh)"; continue; fi
   got=$(run_hash "$rom" "$frames" "$keys")
@@ -62,12 +63,19 @@ final=$(echo "$out" | awk '/^save final/{print $4}')
 [ "$final" = "$want" ] && ok "save unchanged by a ROM that does not write it" || bad "save final hash $final, file $want"
 [ "$(stat -f %m "$T/rt/rt.sav")" = "$before" ] && ok "unchanged save not rewritten" || bad "unchanged save was rewritten"
 
+# 2b. Power lost between removing the old save and renaming the new one leaves only
+#     NAME.tmp (the camera's FAT mount cannot rename onto an existing file): it is used.
+mv "$T/rt/rt.sav" "$T/rt/rt.tmp"
+out=$("$RUN" "$T/rt/rt.gba" --frames 10 --save-dir "$T/rt" --save-hash --quiet)
+[ "$(echo "$out" | awk '/^save loaded/{print $4}')" = "$want" ] && [ -f "$T/rt/rt.sav" ] && [ ! -e "$T/rt/rt.tmp" ] \
+  && ok "a save left as .tmp is recovered" || bad "a save left as .tmp was not recovered"
+
 # 3. A ROM that writes its save memory leaves a file that loads back identically.
 rm -f "$T/saves/save-flash64.sav"
 out1=$("$RUN" "$ROMS/save-flash64.gba" --frames 120 --save-dir "$T/saves" --save-hash --quiet)
 written=$(echo "$out1" | awk '/^save final/{print $4}')
 [ -f "$T/saves/save-flash64.sav" ] && ok "flash64 save file written" || bad "flash64 save file missing"
-[ ! -e "$T/saves/save-flash64.sav.tmp" ] && ok "no temporary file left" || bad "temporary save file left behind"
+[ ! -e "$T/saves/save-flash64.tmp" ] && ok "no temporary file left" || bad "temporary save file left behind"
 out2=$("$RUN" "$ROMS/save-flash64.gba" --frames 1 --save-dir "$T/saves" --save-hash --quiet)
 reloaded=$(echo "$out2" | awk '/^save loaded/{print $4}')
 [ "$reloaded" = "$written" ] && ok "flash64 save reloads identically" || bad "flash64 save reloaded $reloaded, written $written"
@@ -101,6 +109,39 @@ done
 # 6. Frame skip: with --frameskip 1 only every other frame is rendered.
 r=$("$RUN" "$ROMS/arm-arm.gba" --frames 120 --frameskip 1 --save-dir "$T/saves" --quiet | awk '/^frames/{print $4}')
 [ "$r" -ge 55 ] && [ "$r" -le 65 ] && ok "frameskip 1 renders $r of 120 frames" || bad "frameskip 1 rendered $r of 120"
+
+# 7. Frontend-decided skipping (the camera app's mode): skipping odd frames renders half.
+r=$("$RUN" "$ROMS/arm-arm.gba" --frames 120 --frameskip -1 --save-dir "$T/saves" --quiet | awk '/^frames/{print $4}')
+[ "$r" = 60 ] && ok "frontend-decided skip renders $r of 120 frames" || bad "frontend-decided skip rendered $r of 120"
+
+# 8. A failed load releases the core (on the camera every retry leaked 42 MB before):
+#    loading a missing file, then a real game, still gives the fresh-start picture.
+r=$("$RUN" /nonexistent.gba --frames 600 --save-dir "$T/saves" --then roms/games/ucity-advance-v1.0.1.gba 2>&1)
+fresh=$("$RUN" roms/games/ucity-advance-v1.0.1.gba --frames 600 --save-dir "$T/saves" --quiet | awk '/^final hash/{print $3}')
+echo "$r" | grep -q "core refused" && ok "missing ROM is refused" || bad "missing ROM not refused"
+[ "$(echo "$r" | awk '/^then final hash/{print $4}')" = "$fresh" ] && ok "game after a failed load = fresh start" \
+  || bad "game after a failed load differs from a fresh start"
+
+# 9. Switching games in one process (unload, deinit, init, load) gives the same picture
+#    as a fresh start of the second game.
+fresh=$("$RUN" roms/games/ucity-advance-v1.0.1.gba --frames 600 --save-dir "$T/saves" --quiet | awk '/^final hash/{print $3}')
+switched=$("$RUN" roms/games/voxelburg_jam.gba --frames 600 --save-dir "$T/saves" --then roms/games/ucity-advance-v1.0.1.gba --quiet | awk '/^then final hash/{print $4}')
+[ -n "$fresh" ] && [ "$fresh" = "$switched" ] && ok "game switch in one process = fresh start" || bad "game switch gave $switched, fresh start $fresh"
+
+# 10. No state survives a game switch: every ROM without a key script, run after the ARM
+#     test in the same process, shows its fresh-start picture. (gpSP kept its converted
+#     palette across loads; patches/gpsp/0001-reset-converted-palette.patch.)
+leaks=0
+while read -r rom frames keys want _; do
+  case "$rom" in ''|'#'*) continue;; esac
+  [ "$keys" = - ] || continue
+  got=$("$RUN" "$ROMS/arm-arm.gba" --frames 300 --save-dir "$T/saves" --then "$rom" --quiet | awk '/^then final hash/{print $4}')
+  # --then runs the second game for the first game's frame count (300); compare with a
+  # fresh 300-frame run of it.
+  fresh=$("$RUN" "$rom" --frames 300 --save-dir "$T/saves" --quiet | awk '/^final hash/{print $3}')
+  [ "$got" = "$fresh" ] || { bad "state leaks into $(basename "$rom") after another game"; leaks=1; }
+done < "$EXPECTED"
+[ $leaks = 0 ] && ok "no state leaks between games in one process"
 
 echo
 [ $fail = 0 ] && echo "all host tests passed" || echo "SOME HOST TESTS FAILED"

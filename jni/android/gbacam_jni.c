@@ -1,110 +1,160 @@
-// JNI side of the Phase 0 test app: draws the test pattern straight into an RGB565 bitmap
-// (the same path the emulator core's frames will take) and runs the platform probes.
+// JNI entry points for com.a6kgba.Native. The Java side owns the screen, the keys and the
+// menus; this side owns the log file, the emulation thread and the scaled blit.
 #include <jni.h>
 #include <android/bitmap.h>
 #include <android/log.h>
-#include <stdint.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
+#include "emu_thread.h"
+#include "frontend.h"
 #include "probe.h"
+#include "scale.h"
 
 #define TAG "gbacam"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define JNIFN(name) Java_com_a6kgba_Native_##name
 
-#define JNIFN(name) Java_com_a6kgba_GbaActivity_##name
+static char s_log_path[512];
+static pthread_mutex_t s_log_mx = PTHREAD_MUTEX_INITIALIZER;
 
-#define W 640
-#define H 480
-
-static inline uint16_t rgb565(int r, int g, int b)
+// One log for both sides: logcat (tag gbacam) and <card>/GBA/gbacam.log.
+static void log_line(int level, const char *msg)
 {
-    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-}
-
-static uint16_t s_static[W * H];
-static int s_static_ready;
-
-static void rect_outline(int x0, int y0, int x1, int y1, uint16_t c)
-{
-    for (int x = x0; x <= x1; x++) { s_static[y0 * W + x] = c; s_static[y1 * W + x] = c; }
-    for (int y = y0; y <= y1; y++) { s_static[y * W + x0] = c; s_static[y * W + x1] = c; }
-}
-
-// Ellipse ring with radii rx, ry (pixels), about 2 pixels thick.
-static void ring(int cx, int cy, double rx, double ry, uint16_t c)
-{
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            double dx = (x - cx) / rx, dy = (y - cy) / ry;
-            double d = dx * dx + dy * dy;
-            double t = 2.0 / (ry < rx ? ry : rx);   // relative thickness
-            if (d > 1.0 - t && d < 1.0 + t) s_static[y * W + x] = c;
+    static const int prio[] = { ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR };
+    __android_log_print(prio[level & 3], TAG, "%s", msg);
+    if (level == FE_DEBUG) return;
+    pthread_mutex_lock(&s_log_mx);
+    if (s_log_path[0]) {
+        // A real camera has no adb: this file is the only record, and the camera can lose
+        // power or switch itself off at any time. On its card mount a file's size only
+        // reaches the directory when the file is closed (fsync alone left 0 bytes), so
+        // every line is opened, written, synced and closed. Lines are rare.
+        int fd = open(s_log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            char buf[600];
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            int n = snprintf(buf, sizeof buf, "%6ld.%03ld %s\n", (long)ts.tv_sec, ts.tv_nsec / 1000000, msg);
+            if (n > (int)sizeof buf) n = sizeof buf;
+            if (write(fd, buf, n) < 0) { }
+            fsync(fd);
+            close(fd);
         }
     }
+    pthread_mutex_unlock(&s_log_mx);
 }
 
-static void build_static(void)
+static const char *jstr(JNIEnv *env, jstring s) { return s ? (*env)->GetStringUTFChars(env, s, NULL) : NULL; }
+static void jfree(JNIEnv *env, jstring s, const char *c) { if (s && c) (*env)->ReleaseStringUTFChars(env, s, c); }
+
+JNIEXPORT jint JNICALL JNIFN(start)(JNIEnv *env, jclass cls, jstring jdir, jstring jlog)
 {
-    static const uint8_t bars[8][3] = {
-        {255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0},
-        {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {0, 0, 0},
-    };
-    for (int i = 0; i < W * H; i++) s_static[i] = rgb565(40, 40, 40);
-
-    // Colour bars across the top.
-    for (int y = 0; y < 60; y++)
-        for (int x = 0; x < W; x++) {
-            const uint8_t *c = bars[x * 8 / W];
-            s_static[y * W + x] = rgb565(c[0], c[1], c[2]);
-        }
-
-    // Red, green and blue ramps: show 565 banding and channel order.
-    for (int y = 400; y < 440; y++)
-        for (int x = 0; x < W; x++) {
-            int v = x * 255 / (W - 1), band = (y - 400) / 14;
-            s_static[y * W + x] = band == 0 ? rgb565(v, 0, 0) : band == 1 ? rgb565(0, v, 0) : rgb565(0, 0, v);
-        }
-
-    // Frames of the planned scaling modes: aspect 540x480 (yellow), integer 480x320 (cyan).
-    rect_outline((W - 540) / 2, 0, (W + 540) / 2 - 1, H - 1, rgb565(255, 220, 0));
-    rect_outline((W - 480) / 2, (H - 320) / 2, (W + 480) / 2 - 1, (H + 320) / 2 - 1, rgb565(0, 200, 255));
-
-    // Grey: round in pixels. White: round if a pixel is 4/3 as wide as it is high,
-    // which is how the emulator shows the panel. On a real camera, the one that looks
-    // round tells the pixel shape.
-    ring(W / 2, 240, 150, 150, rgb565(128, 128, 128));
-    ring(W / 2, 240, 150 * 3.0 / 4.0, 150, rgb565(255, 255, 255));
-
-    s_static_ready = 1;
-}
-
-JNIEXPORT void JNICALL JNIFN(nativeDrawPattern)(JNIEnv *env, jobject thiz, jobject bmp, jint frame)
-{
-    AndroidBitmapInfo info;
-    void *pixels;
-    if (!s_static_ready) build_static();
-    if (AndroidBitmap_getInfo(env, bmp, &info) < 0 || info.format != ANDROID_BITMAP_FORMAT_RGB_565
-        || info.width != W || info.height != H)
-        return;
-    if (AndroidBitmap_lockPixels(env, bmp, &pixels) < 0) return;
-
-    for (int y = 0; y < H; y++)
-        memcpy((char *)pixels + (size_t)y * info.stride, s_static + y * W, W * 2);
-
-    // A block that moves one step per frame along the bottom: shows that frames advance
-    // and whether any are dropped or torn.
-    int bx = (frame * 4) % (W - 16);
-    for (int y = 448; y < 464; y++) {
-        uint16_t *row = (uint16_t *)((char *)pixels + (size_t)y * info.stride);
-        for (int x = bx; x < bx + 16; x++) row[x] = rgb565(255, 80, 0);
+    const char *dir = jstr(env, jdir), *log = jstr(env, jlog);
+    pthread_mutex_lock(&s_log_mx);
+    if (!s_log_path[0] && log) {
+        // Keep the previous session's log (it may hold a crash) as gbacam.old: 8.3 name.
+        char old[600];
+        const char *dot = strrchr(log, '.');
+        snprintf(old, sizeof old, "%.*s.old", dot ? (int)(dot - log) : (int)strlen(log), log);
+        unlink(old);
+        rename(log, old);
+        snprintf(s_log_path, sizeof s_log_path, "%s", log);
     }
-    AndroidBitmap_unlockPixels(env, bmp);
+    pthread_mutex_unlock(&s_log_mx);
+    int r = emu_start(dir, log_line);
+    jfree(env, jdir, dir);
+    jfree(env, jlog, log);
+    return r;
 }
 
-JNIEXPORT jstring JNICALL JNIFN(nativeProbe)(JNIEnv *env, jobject thiz)
+JNIEXPORT void JNICALL JNIFN(log)(JNIEnv *env, jclass cls, jstring jmsg)
+{
+    const char *m = jstr(env, jmsg);
+    if (m) log_line(FE_INFO, m);
+    jfree(env, jmsg, m);
+}
+
+JNIEXPORT jstring JNICALL JNIFN(probe)(JNIEnv *env, jclass cls)
 {
     char buf[512];
     probe_run(buf, sizeof buf);
-    LOGI("probe: %s", buf);
     return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jint JNICALL JNIFN(load)(JNIEnv *env, jclass cls, jstring jrom, jboolean dynarec, jstring jbios)
+{
+    const char *rom = jstr(env, jrom), *bios = jstr(env, jbios);
+    int r = emu_load(rom, dynarec, bios);
+    jfree(env, jrom, rom);
+    jfree(env, jbios, bios);
+    return r;
+}
+
+JNIEXPORT void JNICALL JNIFN(unload)(JNIEnv *env, jclass cls) { emu_unload(); }
+JNIEXPORT void JNICALL JNIFN(pause)(JNIEnv *env, jclass cls, jboolean p) { emu_pause(p); }
+
+JNIEXPORT jint JNICALL JNIFN(stateSave)(JNIEnv *env, jclass cls, jstring jp)
+{
+    const char *p = jstr(env, jp);
+    int r = emu_state_save(p);
+    jfree(env, jp, p);
+    return r;
+}
+
+JNIEXPORT jint JNICALL JNIFN(stateLoad)(JNIEnv *env, jclass cls, jstring jp)
+{
+    const char *p = jstr(env, jp);
+    int r = emu_state_load(p);
+    jfree(env, jp, p);
+    return r;
+}
+
+JNIEXPORT void JNICALL JNIFN(setButtons)(JNIEnv *env, jclass cls, jint m) { emu_set_buttons((unsigned)m); }
+JNIEXPORT void JNICALL JNIFN(pulse)(JNIEnv *env, jclass cls, jint m, jint ms) { emu_pulse((unsigned)m, ms); }
+JNIEXPORT void JNICALL JNIFN(setFast)(JNIEnv *env, jclass cls, jboolean on) { emu_set_fast(on); }
+JNIEXPORT void JNICALL JNIFN(setSkipMode)(JNIEnv *env, jclass cls, jint mode) { emu_set_skip_mode(mode); }
+
+// Scales the newest frame into a 640x480 RGB_565 bitmap. Returns true if the bitmap
+// changed (a new frame, or force after a mode change, which also repaints the bars).
+JNIEXPORT jboolean JNICALL JNIFN(blit)(JNIEnv *env, jclass cls, jobject bmp, jint mode, jboolean force)
+{
+    static uint16_t frame[FE_W * FE_H];
+    static uint32_t seq;
+    static int have;
+    AndroidBitmapInfo info;
+    void *px;
+    int fresh = emu_take_frame(frame, &seq);
+    if (fresh) have = 1;
+    if (!fresh && !force) return JNI_FALSE;
+    if (AndroidBitmap_getInfo(env, bmp, &info) < 0 || info.format != ANDROID_BITMAP_FORMAT_RGB_565
+        || info.width != FE_OUT_W || info.height != FE_OUT_H)
+        return JNI_FALSE;
+    if (AndroidBitmap_lockPixels(env, bmp, &px) < 0) return JNI_FALSE;
+    if (force) fe_scale_fill_bars(px, info.stride / 2, mode, 0);
+    if (have) fe_scale(frame, FE_W, px, info.stride / 2, mode);
+    AndroidBitmap_unlockPixels(env, bmp);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jfloatArray JNICALL JNIFN(stats)(JNIEnv *env, jclass cls)
+{
+    emu_stats s;
+    emu_get_stats(&s);
+    float v[5] = { s.emu_fps, s.render_fps, s.core_ms, s.behind_pct, (float)s.dynarec };
+    jfloatArray a = (*env)->NewFloatArray(env, 5);
+    (*env)->SetFloatArrayRegion(env, a, 0, 5, v);
+    return a;
+}
+
+JNIEXPORT jstring JNICALL JNIFN(selftest)(JNIEnv *env, jclass cls, jstring jlist)
+{
+    static char out[4096];
+    const char *list = jstr(env, jlist);
+    emu_selftest(list, out, sizeof out);
+    jfree(env, jlist, list);
+    return (*env)->NewStringUTF(env, out);
 }

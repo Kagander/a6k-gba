@@ -34,6 +34,18 @@ find src build/gen -name '*.java' > build/sources.txt
 javac -nowarn -Xlint:-options -encoding UTF-8 -source 1.8 -target 1.8 \
       -bootclasspath "$JAR" -classpath "$JAR" -d build/classes @build/sources.txt
 
+# d8 2.1.7 crashes with a bare NullPointerException on MethodParameters entries without a
+# name, which javac 21 writes for inner, anonymous and local classes and for bridge
+# methods (generic interfaces). Say which class it is instead.
+bad=$(for c in $(find build/classes -name '*.class'); do
+        if javap -v "$c" 2>/dev/null | grep -q MethodParameters; then echo "$c"; fi; done)
+if [ -n "$bad" ]; then
+  echo "ERROR: these classes have MethodParameters, which d8 2.1.7 cannot dex:"
+  echo "$bad"
+  echo "Use static nested or top-level classes, and raw types instead of generic interfaces."
+  exit 1
+fi
+
 echo "== 4/6 dex (d8) =="
 find build/classes -name '*.class' > build/classes.txt
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \

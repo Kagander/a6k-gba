@@ -16,7 +16,8 @@ static fe_config s_cfg;
 static char s_system_dir[512], s_save_dir[512], s_save_path[600];
 static char s_frameskip_interval[8];
 static char s_sound_rate[8];
-static bool s_loaded;
+static bool s_loaded, s_inited;
+static retro_audio_buffer_status_callback_t s_skip_cb;
 static unsigned s_buttons;
 
 static uint16_t s_frame[FE_W * FE_H];
@@ -62,7 +63,8 @@ static const char *variable(const char *key)
 {
     if (!strcmp(key, "gpsp_bios")) return s_cfg.bios ? s_cfg.bios : "auto";
     if (!strcmp(key, "gpsp_boot_mode")) return "game";
-    if (!strcmp(key, "gpsp_frameskip")) return s_cfg.frameskip > 0 ? "fixed_interval" : "disabled";
+    if (!strcmp(key, "gpsp_frameskip"))
+        return s_cfg.frameskip > 0 ? "fixed_interval" : s_cfg.frameskip < 0 ? "auto" : "disabled";
     if (!strcmp(key, "gpsp_frameskip_interval")) return s_frameskip_interval;
     if (!strcmp(key, "gpsp_sound_rate") && s_sound_rate[0]) return s_sound_rate;
     if (!strcmp(key, "gpsp_drc")) return s_cfg.dynarec ? "enabled" : "disabled";
@@ -95,6 +97,13 @@ static bool environment(unsigned cmd, void *data)
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
         *(bool *)data = false;
         return true;
+    case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: {
+        // gpSP's "auto" frame skip asks the frontend whether audio is about to run dry.
+        // The camera app answers "yes" for every frame it does not want rendered.
+        const struct retro_audio_buffer_status_callback *cb = data;
+        s_skip_cb = cb ? cb->callback : NULL;
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_MESSAGE: {
         const struct retro_message *m = data;
         logf_(FE_INFO, "core message: %s", m->msg);
@@ -150,16 +159,28 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
 
 // ------------------------------------------------------------------ files
 
-// Writes data to path through path.tmp, fsync and rename, so a power cut leaves either
-// the old or the new file, never a torn one.
+// Writes data to path through a temporary file, fsync and rename, so a power cut leaves
+// either the old or the new file, never a torn one. The temporary file is path with its
+// extension replaced by .tmp: the camera mounts the card as plain FAT with 8.3 names
+// only, so "x.sav.tmp" is not a usable name there.
+static void tmp_name(const char *path, char *tmp, size_t n)
+{
+    const char *slash = strrchr(path, '/');
+    const char *dot = strrchr(path, '.');
+    if (dot && (!slash || dot > slash)) snprintf(tmp, n, "%.*s.tmp", (int)(dot - path), path);
+    else snprintf(tmp, n, "%s.tmp", path);
+}
+
 static int write_atomic(const char *path, const void *data, size_t size)
 {
-    char tmp[640];
+    char tmp[640], dir[640];
     int fd;
     const uint8_t *p = data;
     size_t left = size;
+    const char *slash = strrchr(path, '/');
 
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    tmp_name(path, tmp, sizeof tmp);
+    snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) { logf_(FE_ERROR, "open %s: %s", tmp, strerror(errno)); return -1; }
     while (left) {
@@ -171,8 +192,18 @@ static int write_atomic(const char *path, const void *data, size_t size)
     }
     if (fsync(fd) != 0) logf_(FE_WARN, "fsync %s: %s", tmp, strerror(errno));
     close(fd);
-    if (rename(tmp, path) != 0) { logf_(FE_ERROR, "rename %s: %s", tmp, strerror(errno)); unlink(tmp); return -1; }
-    fd = open(s_save_dir, O_RDONLY);           // make the rename itself durable
+    if (rename(tmp, path) != 0) {
+        // The camera's FAT mount refuses to rename onto an existing file. Remove the old
+        // file first; if power fails in between, the .tmp file is complete and
+        // fe_load picks it up (see tmp_name / load_with_fallback).
+        int e = errno;
+        unlink(path);
+        if (rename(tmp, path) != 0) {
+            logf_(FE_ERROR, "rename %s: %s (first try: %s)", tmp, strerror(errno), strerror(e));
+            return -1;
+        }
+    }
+    fd = open(dir, O_RDONLY);                  // make the rename itself durable
     if (fd >= 0) { fsync(fd); close(fd); }
     return 0;
 }
@@ -185,6 +216,22 @@ static long read_file(const char *path, void *buf, size_t max)
     n = fread(buf, 1, max, f);
     fclose(f);
     return (long)n;
+}
+
+// Reads path, or its .tmp file if only that exists: a write that lost power between
+// removing the old file and renaming the new one (see write_atomic).
+static long load_with_fallback(const char *path, void *buf, size_t max)
+{
+    char tmp[640];
+    long got = read_file(path, buf, max);
+    if (got >= 0) return got;
+    tmp_name(path, tmp, sizeof tmp);
+    got = read_file(tmp, buf, max);
+    if (got >= 0) {
+        logf_(FE_WARN, "%s missing, using %s", path, tmp);
+        if (rename(tmp, path) != 0) logf_(FE_WARN, "could not rename %s back", tmp);
+    }
+    return got;
 }
 
 // ------------------------------------------------------------------ public
@@ -204,6 +251,7 @@ int fe_init(const fe_config *cfg)
     retro_set_input_poll(input_poll);
     retro_set_input_state(input_state);
     retro_init();
+    s_inited = true;
     return 0;
 }
 
@@ -232,7 +280,7 @@ int fe_load(const char *rom_path)
     s_save_dirty = false;
     if (s_save_size) {
         uint8_t *mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        got = read_file(s_save_path, mem, s_save_size);
+        got = load_with_fallback(s_save_path, mem, s_save_size);
         if (got > 0) logf_(FE_INFO, "save loaded: %s (%ld bytes)", s_save_path, got);
         else logf_(FE_INFO, "no save file yet: %s", s_save_path);
         s_save_shadow = malloc(s_save_size);
@@ -243,16 +291,25 @@ int fe_load(const char *rom_path)
 
 void fe_unload(void)
 {
-    if (!s_loaded) return;
-    fe_save_poll(0, 0, 1);
-    retro_unload_game();
-    retro_deinit();
+    if (s_loaded) {
+        fe_save_poll(0, 0, 1);
+        retro_unload_game();
+    }
+    // Also after a failed load: retro_init allocated the ROM buffer and the JIT cache.
+    if (s_inited) retro_deinit();
     free(s_save_shadow);
     s_save_shadow = NULL;
     s_loaded = false;
+    s_inited = false;
+    s_skip_cb = NULL;
 }
 
 void fe_set_buttons(unsigned mask) { s_buttons = mask; }
+
+void fe_set_skip(int skip)
+{
+    if (s_skip_cb) s_skip_cb(true, skip ? 0 : 100, skip != 0);
+}
 
 void fe_run_frame(void) { retro_run(); }
 
@@ -332,7 +389,7 @@ int fe_state_load(const char *path)
     long got;
     int rc = -1;
     if (!buf) return -1;
-    got = read_file(path, buf, size);
+    got = load_with_fallback(path, buf, size);
     if (got == (long)size && retro_unserialize(buf, size)) rc = 0;
     else logf_(FE_ERROR, "could not load state %s (%ld of %zu bytes)", path, got, size);
     free(buf);

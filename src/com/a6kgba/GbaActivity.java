@@ -7,10 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.media.AudioFormat;
-import android.media.AudioManager;
-import android.media.AudioTrack;
-import android.os.Build;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Environment;
 import android.util.Log;
@@ -20,71 +17,98 @@ import android.view.SurfaceView;
 import android.view.Window;
 import android.view.WindowManager;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
- * Phase 0 test app: a test pattern drawn by native code through the RGB565 path, an
- * on-screen log of every key event, and the platform probes. MENU quits.
+ * The whole app: a game list, the game, and an emulator menu over the game (Playback).
+ *
+ * Threads: the UI thread only turns key events into state changes and queued actions.
+ * The render thread runs queued actions (they may block on the native side), blits the
+ * newest emulated frame and draws the list and menu. The emulation itself runs on a
+ * native thread (jni/android/emu_thread.c).
+ *
+ * Only static nested classes here: d8 2.1.7 cannot dex inner or anonymous classes
+ * compiled by javac 21 (AGENTS.md).
  */
 public class GbaActivity extends Activity implements SurfaceHolder.Callback, Runnable {
 
     static final String TAG = "gbacam";
     static final int W = 640, H = 480;
 
-    // Camera scan codes (see AGENTS.md).
-    static final int SC_MENU = 514, SC_MENU_ALT = 229;
+    static final int MODE_BUSY = 0, MODE_LIST = 1, MODE_GAME = 2, MODE_MENU = 3, MODE_REPORT = 4;
+
+    // Queued actions, run on the render thread.
+    static final int ACT_NONE = 0, ACT_START_GAME = 1, ACT_OPEN_MENU = 2, ACT_RESUME = 3,
+            ACT_STATE_SAVE = 4, ACT_STATE_LOAD = 5, ACT_TO_LIST = 6, ACT_QUIT = 7, ACT_APPLY = 8;
+
+    static final String[] MENU_ITEMS = { "Resume", "Save state 1", "Save state 2", "Load state 1",
+            "Load state 2", "Scale", "Frame skip", "Recompiler", "Show speed", "Choose another game", "Quit" };
 
     private static final String[] CARD_CANDIDATES = {
-        "/sdcard", "/mnt/sdcard", "/mnt/sdcard0", "/mnt/sdcard1",
-        "/mnt/ext_card", "/mnt/card", "/storage/sdcard0", "/mnt/media_rw/sdcard"
+        "/sdcard", "/mnt/sdcard", "/mnt/sdcard0", "/mnt/sdcard1", "/mnt/ext_card", "/mnt/card",
+        "/storage/sdcard0", "/mnt/media_rw/sdcard"
     };
-
-    static { System.loadLibrary("gbacam"); }
-
-    private native void nativeDrawPattern(Bitmap bmp, int frame);
-    private native String nativeProbe();
 
     private SurfaceHolder holder;
     private Bitmap frame;
-    private Thread loop;
+    private Thread renderThread;
     private volatile boolean running;
-    private volatile int clearFrames = 8;
     private int dstX, dstY;
-    private final Paint paint = new Paint();
-    private final Paint text = new Paint();
-    private final Paint shade = new Paint();
 
-    private final List<String> info = new ArrayList<String>();
-    private final List<String> keys = new ArrayList<String>();
-    private File logFile;
-    private String fpsLine = "";
+    private final Paint plain = new Paint(), text = new Paint(), small = new Paint(), shade = new Paint(),
+            hilite = new Paint(), dim = new Paint();
+
+    // State shared between the UI thread and the render thread (guarded by "this").
+    private int mode = MODE_BUSY;
+    private String busyText = "Starting";
+    private int action = ACT_NONE, actionArg;
+    private int listSel, listTop, menuSel;
+    private String status = "";
+    private String report = "";
+    private int redraw = 3;              // frames to draw (the surface rotates 2-3 buffers)
+    private boolean forceBars = true;
+    private boolean quitting;
+    private int held;                    // GBA buttons held down
+
+    private File gbaDir;
+    private Settings settings;
+    private final KeyMap keys = new KeyMap();
+    private final List<File> roms = new ArrayList<File>();
+    private final List<String> titles = new ArrayList<String>();
+    private File current;                // the game loaded in the core
+
+    // ----------------------------------------------------------------- lifecycle
 
     @Override
-    protected void onCreate(Bundle s) {
-        super.onCreate(s);
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
-                           | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         SurfaceView view = new SurfaceView(this);
         holder = view.getHolder();
         holder.addCallback(this);
-        // The camera's surface is RGB_565; any other bitmap format is converted and
-        // dithered in software on every draw (99 ms per frame in DoomCam).
-        holder.setFormat(PixelFormat.RGB_565);
+        holder.setFormat(PixelFormat.RGB_565);   // the panel's format: no conversion per draw
         setContentView(view);
         frame = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
-        paint.setDither(false);
-        paint.setFilterBitmap(false);
-        paint.setAntiAlias(false);
+
+        plain.setDither(false);
+        plain.setFilterBitmap(false);
         text.setColor(Color.WHITE);
-        text.setTextSize(13);
+        text.setTextSize(22);
         text.setAntiAlias(true);
-        shade.setColor(0xB0000000);
+        small.setColor(Color.WHITE);
+        small.setTextSize(14);
+        small.setAntiAlias(true);
+        small.setTypeface(Typeface.MONOSPACE);
+        shade.setColor(0xC0000000);
+        hilite.setColor(0xFF3A5BA8);
+        dim.setColor(0x90000000);
     }
 
     @Override
@@ -92,18 +116,52 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
         super.onResume();
         broadcast("com.android.server.DAConnectionManagerService.AppInfoReceive", null, null);
         broadcast("com.android.server.DAConnectionManagerService.apo", "apo_info", "APO/NO");
+        synchronized (this) {
+            if (mode == MODE_GAME && current != null) Native.pause(false);
+            redraw = 3;
+            forceBars = true;
+        }
     }
 
     @Override
     protected void onPause() {
+        synchronized (this) {
+            if (current != null && mode == MODE_GAME) Native.pause(true);   // also saves
+            if (settings != null) settings.save();
+        }
         broadcast("com.android.server.DAConnectionManagerService.apo", "apo_info", "APO/NORMAL");
         super.onPause();
     }
 
-    /** Registers the app with Sony's key router (AppInfoReceive) or sets auto power off. */
-    private void broadcast(String action, String key, String value) {
+    @Override
+    protected void onDestroy() {
+        running = false;
+        super.onDestroy();
+        // The core cannot be shut down from here safely while the process lives on, and
+        // a fresh process is what the camera expects on the next start.
+        if (quitting) android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    public void surfaceCreated(SurfaceHolder h) {
+        if (renderThread == null) {
+            running = true;
+            renderThread = new Thread(this, "render");
+            renderThread.start();
+        }
+    }
+
+    public void surfaceChanged(SurfaceHolder h, int fmt, int w, int hh) {
+        dstX = Math.max(0, (w - W) / 2);
+        dstY = Math.max(0, (hh - H) / 2);
+        synchronized (this) { redraw = 3; forceBars = true; }
+    }
+
+    public void surfaceDestroyed(SurfaceHolder h) { }
+
+    /** Registers with Sony's key router, or sets auto power off. */
+    private void broadcast(String act, String key, String value) {
         try {
-            Intent i = new Intent(action);
+            Intent i = new Intent(act);
             if (key == null) {
                 i.putExtra("package_name", getComponentName().getPackageName());
                 i.putExtra("class_name", getComponentName().getClassName());
@@ -111,234 +169,432 @@ public class GbaActivity extends Activity implements SurfaceHolder.Callback, Run
                 i.putExtra(key, value);
             }
             sendBroadcast(i);
-        } catch (Throwable t) { Log.e(TAG, "broadcast " + action, t); }
+        } catch (Throwable t) { Log.e(TAG, "broadcast " + act, t); }
     }
 
-    // ------------------------------------------------------------------ logging
-
-    synchronized void log(String msg) {
-        Log.i(TAG, msg);
-        if (logFile == null) return;
-        try {
-            FileWriter w = new FileWriter(logFile, true);
-            w.write(msg);
-            w.write("\n");
-            w.close();
-        } catch (Throwable ignored) { }
-    }
-
-    void addInfo(String line) {
-        synchronized (info) { info.add(line); }
-        log(line);
-    }
-
-    // ---------------------------------------------------------------- lifecycle
-
-    public void surfaceCreated(SurfaceHolder h) {
-        if (loop == null) { running = true; loop = new Thread(this, "render"); loop.start(); }
-    }
-
-    public void surfaceChanged(SurfaceHolder h, int fmt, int w, int hh) {
-        dstX = Math.max(0, (w - W) / 2);
-        dstY = Math.max(0, (hh - H) / 2);
-        clearFrames = 8;
-        Log.i(TAG, "surface " + w + "x" + hh + " fmt=" + fmt);
-        addInfo("surface " + w + "x" + hh + " format " + fmt);
-    }
-
-    public void surfaceDestroyed(SurfaceHolder h) { }
-
-    @Override
-    protected void onDestroy() {
-        running = false;
-        super.onDestroy();
-    }
-
-    // ------------------------------------------------------------------ storage
+    // ------------------------------------------------------------------- setup
 
     private File findCard() {
-        List<File> cands = new ArrayList<File>();
-        try { cands.add(Environment.getExternalStorageDirectory()); } catch (Throwable ignored) { }
-        for (int i = 0; i < CARD_CANDIDATES.length; i++) cands.add(new File(CARD_CANDIDATES[i]));
-        for (int i = 0; i < cands.size(); i++) {
-            File f = cands.get(i);
+        List<File> c = new ArrayList<File>();
+        try { c.add(Environment.getExternalStorageDirectory()); } catch (Throwable ignored) { }
+        for (int i = 0; i < CARD_CANDIDATES.length; i++) c.add(new File(CARD_CANDIDATES[i]));
+        for (int i = 0; i < c.size(); i++) {
+            File f = c.get(i);
             if (f != null && f.isDirectory() && f.canWrite()) return f;
         }
         return null;
     }
 
-    // ------------------------------------------------------------------- probes
-
-    private void probes() {
-        addInfo("android " + Build.VERSION.RELEASE + " sdk " + Build.VERSION.SDK_INT
-                + " model " + Build.MODEL);
-        try {
-            String[] p = nativeProbe().split("\n");
-            for (int i = 0; i < p.length; i++) addInfo(p[i]);
-        } catch (Throwable t) { addInfo("native probe failed: " + t); }
-        grep("/proc/cpuinfo", new String[] {"Processor", "model name", "BogoMIPS",
-                "Features", "CPU part", "CPU revision", "Hardware"});
-        grep("/proc/meminfo", new String[] {"MemTotal", "MemFree", "Cached"});
-        addInfo("java heap max " + (Runtime.getRuntime().maxMemory() >> 20) + " MB");
-        new Thread(new AudioProbe(this), "audio-probe").start();
+    // Raw Comparator on purpose: a generic one gets a synthetic bridge method, and javac 21
+    // gives that a MethodParameters entry d8 2.1.7 crashes on.
+    @SuppressWarnings("rawtypes")
+    static final class ByName implements Comparator {
+        public int compare(Object a, Object b) {
+            return ((File) a).getName().compareToIgnoreCase(((File) b).getName());
+        }
     }
 
-    // Static nested classes only, no inner or anonymous ones: javac 21 gives their
-    // constructors a MethodParameters entry without a name, and d8 2.1.7 crashes on it.
-    static final class AudioProbe implements Runnable {
-        final GbaActivity a;
-        AudioProbe(GbaActivity a) { this.a = a; }
-        public void run() { a.audioProbe(); }
-    }
-
-    private void grep(String path, String[] prefixes) {
-        try {
-            BufferedReader r = new BufferedReader(new FileReader(path));
-            String line;
-            List<String> seen = new ArrayList<String>();
-            while ((line = r.readLine()) != null) {
-                for (int i = 0; i < prefixes.length; i++) {
-                    if (line.startsWith(prefixes[i])) {
-                        String l = line.replaceAll("\\s+", " ").trim();
-                        if (!seen.contains(l)) { seen.add(l); addInfo(l); }
-                    }
-                }
-            }
-            r.close();
-        } catch (Throwable t) { addInfo(path + ": " + t); }
-    }
+    @SuppressWarnings("unchecked")
+    private static void sortByName(List<File> l) { Collections.sort(l, new ByName()); }
 
     /**
-     * Opens a streaming AudioTrack and writes one second of a quiet 440 Hz tone.
-     * A write that never returns means nothing consumes the samples.
+     * The game's title from its header (12 characters at 0xA0). The camera sees only the
+     * card's 8.3 short names (UCITY-~3.GBA), so the header is the readable name.
      */
-    void audioProbe() {
-        AudioWriter aw = new AudioWriter(this);
-        Thread w = new Thread(aw, "audio-write");
-        w.start();
-        try { w.join(4000); } catch (InterruptedException ignored) { }
-        if (w.isAlive()) {
-            AudioTrack t = aw.track;
-            addInfo("audio write still blocked after 4 s, head "
-                    + (t != null ? t.getPlaybackHeadPosition() : -1));
-        }
+    private static String romTitle(File f) {
+        byte[] b = new byte[12];
         try {
-            Thread.sleep(500);
-            if (aw.track != null) { aw.track.stop(); aw.track.release(); }
+            java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r");
+            r.seek(0xA0);
+            int n = r.read(b);
+            r.close();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < n; i++) {
+                int c = b[i] & 0xFF;
+                if (c == 0) break;
+                sb.append(c >= 32 && c < 127 ? (char) c : ' ');
+            }
+            String t = sb.toString().trim();
+            if (t.length() > 0) return t;
+        } catch (Throwable ignored) { }
+        return baseName(f);
+    }
+
+    private static boolean isRom(File f) {
+        String n = f.getName().toLowerCase();
+        return f.isFile() && (n.endsWith(".gba") || n.endsWith(".agb"));
+    }
+
+    /** Games in /GBA and one folder level below it (not the app's own folders). */
+    private void scanRoms() {
+        List<File> found = new ArrayList<File>();
+        File[] top = gbaDir.listFiles();
+        if (top != null) {
+            for (int i = 0; i < top.length; i++) {
+                File f = top[i];
+                String n = f.getName().toLowerCase();
+                if (isRom(f)) found.add(f);
+                else if (f.isDirectory() && !n.equals("saves") && !n.equals("states") && !n.equals("selftest")) {
+                    File[] sub = f.listFiles();
+                    if (sub != null) for (int j = 0; j < sub.length; j++) if (isRom(sub[j])) found.add(sub[j]);
+                }
+            }
+        }
+        sortByName(found);
+        List<String> names = new ArrayList<String>();
+        for (int i = 0; i < found.size(); i++) names.add(romTitle(found.get(i)));
+        synchronized (this) {
+            roms.clear();
+            roms.addAll(found);
+            titles.clear();
+            titles.addAll(names);
+            listSel = 0;
+            for (int i = 0; i < roms.size(); i++)
+                if (roms.get(i).getAbsolutePath().equals(settings.last)) listSel = i;
+            listTop = Math.max(0, listSel - 5);
+        }
+    }
+
+    private boolean setup() {
+        File card = findCard();
+        if (card == null) { setBusy("No writable memory card found."); return false; }
+        gbaDir = new File(card, "GBA");
+        if (!gbaDir.isDirectory() && !gbaDir.mkdirs()) { setBusy("Cannot create " + gbaDir); return false; }
+        new File(gbaDir, "saves").mkdirs();
+        new File(gbaDir, "states").mkdirs();
+        Native.start(gbaDir.getAbsolutePath(), new File(gbaDir, "gbacam.log").getAbsolutePath());
+        Native.log("=== A6K GBA start, card " + card);
+        String[] p = Native.probe().split("\n");
+        for (int i = 0; i < p.length; i++) Native.log("probe: " + p[i]);
+        logMounts(card);
+        settings = new Settings(new File(gbaDir, "gbacam.cfg"));
+        settings.load();
+        int k = keys.load(new File(gbaDir, "keys.cfg"));
+        if (k > 0) Native.log("keys.cfg: " + k + " mappings");
+
+        File st = new File(new File(gbaDir, "selftest"), "selftest.txt");
+        if (st.isFile()) {
+            setBusy("Running the self-test (see gbacam.log)");
+            String r = Native.selftest(st.getAbsolutePath());
+            writeText(new File(st.getParentFile(), "result.txt"), r);
+            synchronized (this) { report = r; mode = MODE_REPORT; redraw = 3; }
+        }
+        scanRoms();
+        synchronized (this) { if (mode != MODE_REPORT) { mode = MODE_LIST; redraw = 3; } }
+        return true;
+    }
+
+    /** The card's line from /proc/mounts: which filesystem driver the camera uses for it. */
+    private static void logMounts(File card) {
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/mounts"));
+            String line;
+            while ((line = r.readLine()) != null)
+                if (line.indexOf("sdcard") >= 0 || line.indexOf(card.getAbsolutePath()) >= 0) Native.log("mount: " + line);
+            r.close();
         } catch (Throwable ignored) { }
     }
 
-    static final class AudioWriter implements Runnable {
-        final GbaActivity a;
-        volatile AudioTrack track;
-        AudioWriter(GbaActivity a) { this.a = a; }
-        void addInfo(String s) { a.addInfo(s); }
+    private static void writeText(File f, String s) {
+        try {
+            FileOutputStream o = new FileOutputStream(f);
+            o.write(s.getBytes("UTF-8"));
+            o.getFD().sync();
+            o.close();
+        } catch (Throwable ignored) { }
+    }
 
-        public void run() {
-            final int rate = 32768;
-            try {
-                int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT);
-                addInfo("audio min buffer " + min + " bytes at " + rate + " Hz");
-                AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, rate,
-                        AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(min, 8192), AudioTrack.MODE_STREAM);
-                track = t;
-                addInfo("audio state " + t.getState() + " (1 = initialised)");
-                if (t.getState() != AudioTrack.STATE_INITIALIZED) return;
-                short[] pcm = new short[rate];
-                for (int i = 0; i < pcm.length; i++)
-                    pcm[i] = (short) (3000 * Math.sin(2 * Math.PI * 440 * i / rate));
-                t.play();
-                long t0 = System.currentTimeMillis();
-                int n = t.write(pcm, 0, pcm.length);
-                long took = System.currentTimeMillis() - t0;
-                addInfo("audio wrote " + n + " samples in " + took + " ms, head "
-                        + t.getPlaybackHeadPosition());
-            } catch (Throwable e) { addInfo("audio failed: " + e); }
+    private synchronized void setBusy(String s) { busyText = s; mode = MODE_BUSY; redraw = 3; }
+
+    // ------------------------------------------------------------------ actions
+
+    private synchronized void queue(int a, int arg) { action = a; actionArg = arg; }
+
+    private static String baseName(File f) {
+        String n = f.getName();
+        int dot = n.lastIndexOf('.');
+        return dot > 0 ? n.substring(0, dot) : n;
+    }
+
+    private File stateFile(int slot) {
+        return new File(new File(gbaDir, "states"), baseName(current) + ".st" + slot);
+    }
+
+    private void runAction(int a, int arg) {
+        switch (a) {
+        case ACT_START_GAME: {
+            File rom;
+            synchronized (this) { rom = roms.get(arg); }
+            setBusy("Loading " + baseName(rom));
+            Native.setButtons(0);
+            Native.setSkipMode(settings.skipMode());
+            int r = Native.load(rom.getAbsolutePath(), settings.dynarec, "auto");
+            synchronized (this) {
+                if (r != 0) {
+                    current = null;
+                    mode = MODE_LIST;
+                    status = "Could not load " + rom.getName();
+                } else {
+                    current = rom;
+                    settings.last = rom.getAbsolutePath();
+                    settings.save();
+                    mode = MODE_GAME;
+                    status = "";
+                    held = 0;
+                }
+                forceBars = true;
+                redraw = 3;
+            }
+            break;
+        }
+        case ACT_OPEN_MENU:
+            Native.pause(true);                       // also writes the battery save
+            synchronized (this) { mode = MODE_MENU; menuSel = 0; status = ""; redraw = 3; }
+            break;
+        case ACT_RESUME:
+            synchronized (this) { held = 0; mode = MODE_GAME; forceBars = true; redraw = 3; }
+            Native.setButtons(0);
+            Native.pause(false);
+            break;
+        case ACT_STATE_SAVE: {
+            int r = Native.stateSave(stateFile(arg).getAbsolutePath());
+            synchronized (this) { status = r == 0 ? "Saved state " + arg : "Could not save state " + arg; redraw = 3; }
+            break;
+        }
+        case ACT_STATE_LOAD: {
+            File f = stateFile(arg);
+            int r = f.isFile() ? Native.stateLoad(f.getAbsolutePath()) : -1;
+            if (r == 0) { runAction(ACT_RESUME, 0); return; }
+            synchronized (this) { status = f.isFile() ? "Could not load state " + arg : "No state " + arg + " yet"; redraw = 3; }
+            break;
+        }
+        case ACT_APPLY:
+            Native.setSkipMode(settings.skipMode());
+            settings.save();
+            synchronized (this) { forceBars = true; redraw = 3; }
+            break;
+        case ACT_TO_LIST:
+            setBusy("Saving");
+            Native.unload();
+            synchronized (this) { current = null; }
+            scanRoms();
+            synchronized (this) { mode = MODE_LIST; redraw = 3; }
+            break;
+        case ACT_QUIT:
+            setBusy("Saving");
+            if (current != null) Native.unload();
+            settings.save();
+            Native.log("quit");
+            quitting = true;
+            running = false;
+            finish();
+            break;
         }
     }
 
     // -------------------------------------------------------------- render loop
 
     public void run() {
-        File card = findCard();
-        if (card != null) {
-            File dir = new File(card, "GBA");
-            if (!dir.isDirectory()) dir.mkdirs();
-            logFile = new File(dir.isDirectory() ? dir : card, "gbacam.log");
-            try { if (logFile.exists()) logFile.delete(); } catch (Throwable ignored) { }
-        }
-        log("=== gbacam phase 0 ===");
-        addInfo("card " + (card != null ? card.getAbsolutePath() : "none") + ", log "
-                + (logFile != null ? logFile.getAbsolutePath() : "none"));
-        probes();
+        try {
+            if (!setup()) { drawLoopUntilQuit(); return; }
+            long fpsT0 = System.currentTimeMillis();
+            int shown = 0;
+            float shownFps = 0;
+            while (running) {
+                int a, arg, m;
+                boolean bars;
+                synchronized (this) {
+                    a = action; arg = actionArg; action = ACT_NONE;
+                    m = mode; bars = forceBars; forceBars = false;
+                }
+                if (a != ACT_NONE) { runAction(a, arg); continue; }
 
-        int n = 0;
-        long t0 = System.currentTimeMillis(), tDraw = 0, tLock = 0, tPost = 0;
-        while (running) {
-            long a = System.currentTimeMillis();
-            nativeDrawPattern(frame, n);
-            long b = System.currentTimeMillis();
-            Canvas c = holder.lockCanvas();
-            long d = System.currentTimeMillis();
-            if (c == null) { try { Thread.sleep(20); } catch (InterruptedException ignored) { } continue; }
-            if (clearFrames > 0) { c.drawColor(Color.BLACK); clearFrames--; }
-            c.drawBitmap(frame, dstX, dstY, paint);
-            overlay(c);
-            long e = System.currentTimeMillis();
-            holder.unlockCanvasAndPost(c);
-            tDraw += b - a;
-            tLock += d - b;
-            tPost += System.currentTimeMillis() - e;
-            if (++n % 300 == 0) {
                 long now = System.currentTimeMillis();
-                fpsLine = "fps " + (300000L / Math.max(1, now - t0)) + "  ms/frame: pattern "
-                        + (tDraw / 300) + " lock " + (tLock / 300) + " post " + (tPost / 300);
-                log(fpsLine);
-                t0 = now;
-                tDraw = tLock = tPost = 0;
+                if (now - fpsT0 >= 1000) { shownFps = shown * 1000f / (now - fpsT0); shown = 0; fpsT0 = now; }
+
+                if (m == MODE_GAME) {
+                    boolean changed = Native.blit(frame, settings.scale, bars);
+                    boolean again;
+                    synchronized (this) { again = redraw > 0; if (again) redraw--; }
+                    if (!changed && !again) { sleep(3); continue; }
+                    Canvas c = holder.lockCanvas();
+                    if (c == null) { sleep(20); continue; }
+                    c.drawColor(Color.BLACK);
+                    c.drawBitmap(frame, dstX, dstY, plain);
+                    if (settings.showSpeed) drawSpeed(c, shownFps);
+                    holder.unlockCanvasAndPost(c);
+                    shown++;
+                } else {
+                    boolean draw;
+                    synchronized (this) { draw = redraw > 0; if (draw) redraw--; }
+                    if (!draw) { sleep(15); continue; }
+                    if (m == MODE_MENU && bars) Native.blit(frame, settings.scale, true);
+                    Canvas c = holder.lockCanvas();
+                    if (c == null) { sleep(20); continue; }
+                    drawScreen(c, m);
+                    holder.unlockCanvasAndPost(c);
+                }
             }
+        } catch (Throwable t) {
+            Native.log("render thread died: " + Log.getStackTraceString(t));
+            setBusy("Error: " + t);
+            drawLoopUntilQuit();
         }
     }
 
-    private void overlay(Canvas c) {
-        // Probe results and fps from the top; the last key events in a box at the bottom.
-        final int step = 14;
-        int x = dstX + 64, y = dstY + 74;
-        int lines;
-        synchronized (info) { lines = info.size(); }
-        c.drawRect(x - 4, y - 12, dstX + W - 64, y + step * (lines + 1) - 8, shade);
-        synchronized (info) {
-            for (int i = 0; i < info.size(); i++, y += step) c.drawText(info.get(i), x, y, text);
+    private void drawLoopUntilQuit() {
+        while (running) {
+            boolean draw;
+            synchronized (this) { draw = redraw > 0; if (draw) redraw--; }
+            if (draw) {
+                Canvas c = holder.lockCanvas();
+                if (c != null) { drawScreen(c, MODE_BUSY); holder.unlockCanvasAndPost(c); }
+            }
+            sleep(50);
         }
-        c.drawText(fpsLine, x, y, text);
-        synchronized (keys) {
-            y = dstY + H - 8 - step * (keys.size() - 1);
-            c.drawRect(dstX + W - 260, y - 12, dstX + W - 60, dstY + H - 4, shade);
-            for (int i = 0; i < keys.size(); i++, y += step) c.drawText(keys.get(i), dstX + W - 256, y, text);
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
+    }
+
+    // ----------------------------------------------------------------- drawing
+
+    private void drawSpeed(Canvas c, float shownFps) {
+        float[] s = Native.stats();
+        String line = String.format("%4.1f fps  %2.0f drawn  %2.0f shown  core %4.1f ms  late %2.0f%%  %s",
+                s[0], s[1], shownFps, s[2], s[3], s[4] > 0 ? "drc" : "int");
+        c.drawRect(dstX, dstY, dstX + 500, dstY + 20, shade);
+        c.drawText(line, dstX + 6, dstY + 15, small);
+    }
+
+    private synchronized void drawScreen(Canvas c, int m) {
+        c.drawColor(Color.BLACK);
+        int x = dstX + 40, y = dstY + 50;
+        switch (m) {
+        case MODE_BUSY:
+            c.drawText(busyText, x, dstY + H / 2, text);
+            break;
+        case MODE_LIST: {
+            c.drawText("Games on the card (" + gbaDir.getAbsolutePath() + ")", x, y, text);
+            y += 14;
+            if (roms.isEmpty()) {
+                c.drawText("No .gba files. Copy games to the card's GBA folder.", x, y + 40, text);
+            }
+            final int rows = 12;
+            if (listSel < listTop) listTop = listSel;
+            if (listSel >= listTop + rows) listTop = listSel - rows + 1;
+            for (int i = listTop; i < Math.min(roms.size(), listTop + rows); i++) {
+                y += 28;
+                if (i == listSel) c.drawRect(x - 8, y - 21, dstX + W - 32, y + 7, hilite);
+                c.drawText(titles.get(i), x, y, text);
+                c.drawText(roms.get(i).getName(), dstX + W - 190, y, small);
+            }
+            c.drawText(status, x, dstY + H - 48, small);
+            c.drawText("Up/Down: choose   Shutter or AEL: start   MENU: quit", x, dstY + H - 24, small);
+            break;
+        }
+        case MODE_MENU: {
+            c.drawBitmap(frame, dstX, dstY, plain);
+            c.drawRect(dstX, dstY, dstX + W, dstY + H, dim);
+            int bx = dstX + 120, by = dstY + 40;
+            c.drawRect(bx, by, bx + 400, by + 28 * MENU_ITEMS.length + 60, shade);
+            y = by + 10;
+            for (int i = 0; i < MENU_ITEMS.length; i++) {
+                y += 28;
+                if (i == menuSel) c.drawRect(bx + 8, y - 21, bx + 392, y + 7, hilite);
+                c.drawText(menuLabel(i), bx + 20, y, text);
+            }
+            c.drawText(status, bx + 20, y + 36, small);
+            break;
+        }
+        case MODE_REPORT: {
+            c.drawText("Self-test (GBA/selftest/result.txt)", x, y, text);
+            String[] lines = report.split("\n");
+            for (int i = 0; i < lines.length && i < 22; i++) c.drawText(lines[i], x, y + 26 + i * 16, small);
+            c.drawText("Any key: continue", x, dstY + H - 20, small);
+            break;
+        }
+        }
+    }
+
+    private String menuLabel(int i) {
+        switch (i) {
+        case 5: return "Scale: " + Settings.SCALE_NAMES[settings.scale];
+        case 6: return "Frame skip: " + Settings.SKIP_NAMES[settings.skip];
+        case 7: return "Recompiler: " + (settings.dynarec ? "on" : "off") + " (next start)";
+        case 8: return "Show speed: " + (settings.showSpeed ? "on" : "off");
+        default: return MENU_ITEMS[i];
         }
     }
 
     // -------------------------------------------------------------------- input
 
-    // Handle keys here instead of through super.dispatchKeyEvent(): otherwise the camera
-    // UI receives some of them (see AGENTS.md).
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int sc = e.getScanCode();
-        String what = e.getAction() == KeyEvent.ACTION_DOWN ? "down" :
-                      e.getAction() == KeyEvent.ACTION_UP ? "up" : "act" + e.getAction();
-        String line = what + " sc=" + sc + " kc=" + e.getKeyCode() + " rep=" + e.getRepeatCount();
-        synchronized (keys) {
-            keys.add(line);
-            while (keys.size() > 5) keys.remove(0);
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (e.getAction() != KeyEvent.ACTION_DOWN && e.getAction() != KeyEvent.ACTION_UP) return true;
+        synchronized (this) {
+            switch (mode) {
+            case MODE_GAME: gameKey(sc, down, e.getRepeatCount()); break;
+            case MODE_LIST: if (down) listKey(sc); break;
+            case MODE_MENU: if (down) menuKey(sc); break;
+            case MODE_REPORT: if (!down) { mode = MODE_LIST; redraw = 3; } break;
+            default: break;
+            }
         }
-        log("key " + line);
-        if (e.getAction() == KeyEvent.ACTION_UP && (sc == SC_MENU || sc == SC_MENU_ALT)) {
-            running = false;
-            finish();
+        return true;   // nothing reaches the camera UI
+    }
+
+    private void gameKey(int sc, boolean down, int repeat) {
+        int a = keys.get(sc);
+        if (a > 0) {
+            if (KeyMap.isDial(sc)) { if (down) Native.pulse(a, 150); return; }
+            if (down) held |= a; else held &= ~a;
+            Native.setButtons(held);
+        } else if (a == KeyMap.FAST) {
+            Native.setFast(down);
+        } else if (a == KeyMap.MENU && down && repeat == 0) {
+            Native.setFast(false);
+            queue(ACT_OPEN_MENU, 0);
+        } else if (a == KeyMap.QUIT && !down) {
+            queue(ACT_QUIT, 0);
         }
-        return true;
+    }
+
+    private void listKey(int sc) {
+        int n = roms.size();
+        if (sc == KeyMap.SC_UP && n > 0) listSel = (listSel + n - 1) % n;
+        else if (sc == KeyMap.SC_DOWN && n > 0) listSel = (listSel + 1) % n;
+        else if (sc == KeyMap.SC_LEFT && n > 0) listSel = Math.max(0, listSel - 12);
+        else if (sc == KeyMap.SC_RIGHT && n > 0) listSel = Math.min(n - 1, listSel + 12);
+        else if (KeyMap.isConfirm(sc) && n > 0) queue(ACT_START_GAME, listSel);
+        else if (sc == KeyMap.SC_MENU || sc == KeyMap.SC_MENU2) queue(ACT_QUIT, 0);
+        redraw = 3;
+    }
+
+    private void menuKey(int sc) {
+        int n = MENU_ITEMS.length;
+        int dir = sc == KeyMap.SC_RIGHT ? 1 : sc == KeyMap.SC_LEFT ? -1 : 0;
+        if (sc == KeyMap.SC_UP) menuSel = (menuSel + n - 1) % n;
+        else if (sc == KeyMap.SC_DOWN) menuSel = (menuSel + 1) % n;
+        else if (KeyMap.isBack(sc)) queue(ACT_RESUME, 0);
+        else if (sc == KeyMap.SC_MENU || sc == KeyMap.SC_MENU2) queue(ACT_QUIT, 0);
+        else if (KeyMap.isConfirm(sc) || dir != 0) {
+            if (dir == 0) dir = 1;
+            switch (menuSel) {
+            case 0: if (KeyMap.isConfirm(sc)) queue(ACT_RESUME, 0); break;
+            case 1: case 2: if (KeyMap.isConfirm(sc)) queue(ACT_STATE_SAVE, menuSel); break;
+            case 3: case 4: if (KeyMap.isConfirm(sc)) queue(ACT_STATE_LOAD, menuSel - 2); break;
+            case 5: settings.scale = (settings.scale + 3 + dir) % 3; queue(ACT_APPLY, 0); break;
+            case 6: settings.skip = (settings.skip + 5 + dir) % 5; queue(ACT_APPLY, 0); break;
+            case 7: settings.dynarec = !settings.dynarec; queue(ACT_APPLY, 0); break;
+            case 8: settings.showSpeed = !settings.showSpeed; queue(ACT_APPLY, 0); break;
+            case 9: if (KeyMap.isConfirm(sc)) queue(ACT_TO_LIST, 0); break;
+            case 10: if (KeyMap.isConfirm(sc)) queue(ACT_QUIT, 0); break;
+            }
+        }
+        redraw = 3;
     }
 }

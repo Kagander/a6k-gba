@@ -10,7 +10,9 @@
 //     --scale MODE        aspect | integer | stretch (default aspect)
 //     --save-dir DIR      battery saves (default: the ROM's folder)
 //     --bios MODE         builtin (default, reproducible) | auto
-//     --frameskip N       render one frame in N + 1
+//     --frameskip N       render one frame in N + 1; -1 = frontend decides (skips odd frames)
+//     --then ROM2         afterwards unload, init again and run ROM2 for --frames frames
+//                         (checks that games can be switched in one process)
 //     --state-save F@N    save a state to F after frame N
 //     --state-load F      load a state before the first frame
 //     --wav OUT           write the audio as a 16-bit stereo WAV
@@ -131,7 +133,7 @@ static double now_s(void)
 int main(int argc, char **argv)
 {
     const char *rom = NULL, *keys = NULL, *ppm = NULL, *scaled = NULL, *save_dir = NULL;
-    const char *bios = "builtin", *hash_at = "", *state_load = NULL, *wav = NULL;
+    const char *bios = "builtin", *hash_at = "", *state_load = NULL, *wav = NULL, *then = NULL;
     char state_save[512] = "";
     int frames = 600, scale = FE_SCALE_ASPECT, frameskip = 0, state_at = -1;
     static key_span spans[1024];
@@ -162,6 +164,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "--state-load") && v) { state_load = v; i++; }
         else if (!strcmp(a, "--wav") && v) { wav = v; i++; }
+        else if (!strcmp(a, "--then") && v) { then = v; i++; }
         else if (!strcmp(a, "--quiet")) s_quiet = 1;
         else if (!strcmp(a, "--save-hash")) save_hash = 1;
         else if (a[0] != '-' && !rom) rom = a;
@@ -177,7 +180,12 @@ int main(int argc, char **argv)
 
     fe_config cfg = { save_dir, save_dir, log_cb, bios, frameskip, 0, 0 };
     fe_init(&cfg);
-    if (fe_load(rom) != 0) return 1;
+    int then_frames = frames;
+    if (fe_load(rom) != 0) {
+        fe_unload();                       // must release the core even after a failed load
+        if (!then) return 1;
+        frames = 0;
+    }
     if (state_load && fe_state_load(state_load) != 0) return 1;
     if (save_hash) print_save_hash("loaded");
 
@@ -195,6 +203,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < nspans; i++)
             if (f >= spans[i].from && f < spans[i].to) mask |= spans[i].mask;
         fe_set_buttons(mask);
+        if (frameskip < 0) fe_set_skip(f % 2 == 1);
         fe_run_frame();
 
         uint32_t seq;
@@ -249,5 +258,12 @@ int main(int argc, char **argv)
     printf("final hash %016llx\n", (unsigned long long)frame_hash());
     if (save_hash) print_save_hash("final");
     fe_unload();
+    if (then) {
+        fe_init(&cfg);
+        if (fe_load(then) != 0) return 1;
+        for (int f = 1; f <= then_frames; f++) { fe_set_buttons(0); fe_run_frame(); fe_audio_take(NULL, 0); }
+        printf("then final hash %016llx\n", (unsigned long long)frame_hash());
+        fe_unload();
+    }
     return 0;
 }

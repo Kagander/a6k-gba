@@ -29,14 +29,19 @@ typedef struct {
     const char *save_dir;     // <rom name>.sav and states go here
     fe_log_fn log;            // may be NULL
     const char *bios;         // "auto" (file if present, else built-in) or "builtin"
-    int frameskip;            // 0 = render every frame, n = render one frame in n + 1
+    int frameskip;            // 0 = render every frame, n > 0 = render one frame in n + 1,
+                              // -1 = the caller decides per frame with fe_set_skip
     unsigned sound_rate;      // 0 = core default (65536); gpSP also takes 32768
     int dynarec;              // 1 = use the recompiler if the core was built with one
 } fe_config;
 
 int  fe_init(const fe_config *cfg);
+// fe_init, fe_load, ..., fe_unload can be repeated in one process to change games.
 int  fe_load(const char *rom_path);        // 0 on success; also loads the battery save
-void fe_unload(void);                      // writes the battery save if it changed
+void fe_unload(void);                      // writes the battery save if it changed, deinits
+
+// With frameskip = -1: whether the core should skip rendering the next frame.
+void fe_set_skip(int skip);
 
 void fe_set_buttons(unsigned mask);
 void fe_run_frame(void);                   // one GBA frame (1/59.73 s of game time)

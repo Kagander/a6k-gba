@@ -68,7 +68,7 @@ Done when: the test pattern is on the emulated LCD, every mapped button shows it
 
 ### Phase 1 — Frontend and core on the Mac
 
-Status: **done 2026-11-28.** `host/test.sh` passes 26 checks: frame hashes of 13 jsmolka test ROMs and two homebrew games (one played with a key script), battery-save loading byte for byte, a save written by a game and reloaded, no rewrite of an unchanged save, no leftover temporary file, a save state that resumes to a byte-identical machine state, all three scaling modes pixel by pixel, and frame skip. The uCity Advance title screen and Attack on Voxelburg gameplay look right ([docs/phase1-host.png](docs/phase1-host.png)). The frontend also compiles with the NDK's GCC 4.9 for the camera.
+Status: **done 2026-11-28.** `host/test.sh` passes 33 checks (count as of the end of Phase 5): frame hashes of 13 jsmolka test ROMs and two homebrew games (one played with a key script), battery-save loading byte for byte, a save written by a game and reloaded, no rewrite of an unchanged save, no leftover temporary file, recovery of a save left as `.tmp`, a save state that resumes to a byte-identical machine state, all three scaling modes pixel by pixel, fixed and frontend-decided frame skip, a game after a failed load, a game switch in one process, and no state leaking from one game into the next. The uCity Advance title screen and Attack on Voxelburg gameplay look right ([docs/phase1-host.png](docs/phase1-host.png)). The frontend also compiles with the NDK's GCC 4.9 for the camera.
 
 Results and notes:
 
@@ -87,7 +87,7 @@ Done when: `host/test.sh` passes and a PPM of a homebrew title screen looks righ
 
 ### Phase 2 — The core on the camera, interpreter only
 
-Status: not started.
+Status: **done 2026-11-28, in the emulator** (built together with Phases 3–5, with the dynarec compiled in and switchable). The same frontend and gpSP run on the emulated camera, and all 15 test ROMs give the Mac's interpreter hashes exactly (on-camera self-test). Interpreter cost in QEMU on this Mac: 1.1 ms per frame for the CPU tests, 2.1 ms for the uCity title, 9.6 ms in the self-test's Voxelburg run and 14.1 ms during live Voxelburg play, still at full speed. QEMU's speed says little about the real camera's. Found on the way: the camera sees only 8.3 names on the card, and gpSP kept its converted palette across game loads (patched, below).
 
 - `jni/Android.mk` builds the same frontend plus `jni/android/` (JNI entry points, bitmap blit, logging) and the core without the dynarec, `-O2 -mcpu=cortex-a5 -mfpu=vfpv3-d16` (NEON only if Phase 0 found it).
 - Single thread for now: run one frame, blit, post. ROM path fixed to the first `.gba` under `/GBA`.
@@ -98,7 +98,7 @@ Done when: a homebrew title screen is on the emulated LCD and the log shows the 
 
 ### Phase 3 — Input, threads, pacing
 
-Status: not started.
+Status: **done 2026-11-28, in the emulator, except the mGBA comparison** (not built). Voxelburg played from the camera's buttons: AEL (Start) and the shutter (A) through the title, d-pad steering, the shutter firing, the wheel as L/R. The emulation thread (`jni/android/emu_thread.c`) paces to 59.73 Hz and holds 59.7–60.5 fps; in "auto" it renders a frame whenever the previous one was skipped and it is on time, so 26–29 frames a second are drawn and shown on the panel (its limit is about 28). A frame counts as late only when a whole frame late, because sleeps on the camera's kernel overshoot by up to 10 ms; with a half-frame threshold only 15–19 frames were drawn. Trash held = fast-forward (369 fps measured). MENU quits; the process is killed on quit, as DoomCam does. Pausing (menu, `onPause`) writes the battery save.
 
 - Key mapping from the table above; dial pulses with timed release.
 - Emulation thread and display thread as in design point 4; frame skip fixed at 1, then automatic.
@@ -109,7 +109,7 @@ Done when: a homebrew game is playable in the emulator with the camera's buttons
 
 ### Phase 4 — Dynarec
 
-Status: not started. Skip it if Phase 2 already runs at full speed on a real camera.
+Status: **done 2026-11-28, in the emulator.** gpSP's ARM recompiler runs in the app (default on; menu "Recompiler", applied at the next game start). The on-camera self-test (`tools/stage-card.sh --selftest`) runs every test ROM with both cores: 30 of 30 match. The recompiler shows the interpreter's exact frame for 12 of 15 ROMs. Thumb, uCity and Voxelburg differ because its timing differs slightly: the games look the same (compared side by side), and the Thumb test fails at 225 instead of 211. Its own hashes for those three are pinned as a fifth column in `host/expected-hashes.txt` and were identical on every run. Speed in QEMU: Voxelburg 2.0–3.2 ms per frame against 9.6–14.1 ms for the interpreter (about 4.7x); CPU tests 0.6 against 1.1 ms. Real-camera numbers are Phase 7.
 
 - Build gpSP with its ARM dynarec. Needs executable memory (Phase 0 probe) and correct cache flushes (`cacheflush` syscall / `__clear_cache`).
 - Run the Phase 1 test ROMs on the camera build and compare frame hashes with the interpreter's.
@@ -119,7 +119,9 @@ Done when: the test ROM hashes match and the timing log shows the gain.
 
 ### Phase 5 — Being a usable app
 
-Status: not started.
+Status: **done 2026-11-28, in the emulator, except EEPROM saves** (no open test ROM for them yet). Checked with the emulated camera's buttons: the game list shows each ROM's header title (the camera only sees 8.3 file names) and preselects the last game; the emulator menu on Playback (resume, two save-state slots, scale, frame skip, recompiler, speed overlay, choose another game, quit) works; all three scale modes; a battery save written 2.3 s after the game changed it; a save state saved, overwritten, and loaded both in the same session and after quitting and starting the app again; settings and the last game survive quit and power-off; `keys.cfg` remapping (centre button as Start) works. SRAM, Flash 64K and Flash 128K saves are written by the self-test ROMs. Screenshots: [docs/phase5-emulator.png](docs/phase5-emulator.png).
+
+Card facts found here (the card is mounted through Sony's FUSE driver FuFsys; details in AGENTS.md): 8.3 names only; renaming onto an existing file fails, so saves remove the old file first and recover from `NAME.tmp` if power fails in between; a file's size reaches the card only when it is closed, so the log is written line by line with open, write, fsync, close.
 
 - ROM list drawn with Canvas (d-pad to move, A to start), remembering the last ROM in a small file on the card.
 - Battery saves as in design point 6. Check the common save types with test ROMs: SRAM, Flash 64K and 128K, EEPROM.
@@ -154,12 +156,13 @@ Done when: the checklist is filled in under this heading.
 | Risk | Sign | Answer |
 | --- | --- | --- |
 | The CPU is too slow even with the dynarec | Phase 4 log below 60 emulated frames per second | Higher frame skip, sound off, gpSP's idle-loop options; accept less than full speed for heavy games |
-| Apps may not map executable memory | Phase 7 probe fails on the real camera (it passed in the emulator) | Interpreter only; then mGBA and gpSP's interpreter compete on speed alone |
+| Apps may not map executable memory | Phase 7 probe fails on the real camera (it passed in the emulator) | Turn "Recompiler" off in the menu; the interpreter is the fallback |
 | The real chip has no NEON | `/proc/cpuinfo` on the camera | Already assumed: build with `-mfpu=vfpv3-d16` |
 | A symbol missing from Android 2.3's libc | `UnsatisfiedLinkError` at load | List imports with `readelf -Ws`, compare with the guest's `/android/system/lib/libc.so`, replace the calls |
 | The emulator's GPU or surface path misdraws the app | Black or wrong picture with correct log timings | Use the emulator's `A6K_P3D_LOG` and `A6K_SH_DUMP` aids; fix in a6k-emulator |
 | The camera shuts down mid-game | Lost progress | Debounced saves and atomic writes (design point 6); `APO/NO` broadcast |
-| The centre button leaks to the camera UI | Camera menu opens in game | Leave it unmapped |
+| The centre button leaks to the camera UI | Camera menu opens in game | Unmapped by default; it did not leak in the emulator |
+| The recompiler crashes or misdraws a game on the real chip | Different picture or a crash with the recompiler only | Turn it off in the menu; run the self-test on the camera |
 
 ## Open questions for the user
 

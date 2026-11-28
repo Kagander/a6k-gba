@@ -1,4 +1,6 @@
-# ROM FRAMES
+# ROM FRAMES KEYS HASH [DYNAREC_HASH]
+# HASH: gpSP interpreter (Mac and camera). DYNAREC_HASH: the camera's ARM recompiler where it
+# differs (its timing differs slightly; measured in the emulator). host/test.sh --update keeps it.
 roms/jsmolka/arm-arm.gba 300 - dbf32b923fdc23cf
 roms/jsmolka/bios-bios.gba 300 - a11c5a1d9dcee017
 roms/jsmolka/memory-memory.gba 300 - 9c4c5449e9ae5b8f
@@ -10,7 +12,7 @@ roms/jsmolka/save-flash128.gba 300 - c71e67f4a5b1fddd
 roms/jsmolka/save-flash64.gba 300 - c71e67f4a5b1fddd
 roms/jsmolka/save-none.gba 300 - 9c4c5449e9ae5b8f
 roms/jsmolka/save-sram.gba 300 - c71e67f4a5b1fddd
-roms/jsmolka/thumb-thumb.gba 300 - 7deb662a29e0061d
+roms/jsmolka/thumb-thumb.gba 300 - 7deb662a29e0061d dbf32b923fdc23cf
 roms/jsmolka/unsafe-unsafe.gba 300 - a11c5a1d9dcee017
-roms/games/ucity-advance-v1.0.1.gba 600 - c2e3a620036cc94d
-roms/games/voxelburg_jam.gba 1200 host/keys/voxelburg.keys 38af785cf351f703
+roms/games/ucity-advance-v1.0.1.gba 600 - c2e3a620036cc94d 818f1fc6d7385cf7
+roms/games/voxelburg_jam.gba 1200 host/keys/voxelburg.keys 38af785cf351f703 ca673c523004a620
