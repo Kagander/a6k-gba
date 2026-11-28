@@ -1,0 +1,21 @@
+# toolchain and third-party checkouts fetched by setup.sh
+toolchain/
+jni/core/
+build/
+*.apk
+*.keystore
+
+# never commit game data
+*.gba
+*.gb
+*.gbc
+*.sav
+*.srm
+*.ss?
+*.state
+gba_bios.bin
+roms/
+*.img
+*.nand
+
+.DS_Store

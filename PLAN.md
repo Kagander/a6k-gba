@@ -1,0 +1,160 @@
+# Plan
+
+Goal: play GBA games on a Sony α6000 at full speed with frame skipping, with saves that survive a power-off, developed against the A6K Emulator and then confirmed on a real camera.
+
+Read [AGENTS.md](AGENTS.md) for the verified platform facts this plan builds on. Items marked **check** are assumptions made from memory on 2026-11-28 and must be confirmed before relying on them.
+
+## Design
+
+```
+ camera buttons ──► GbaActivity (Java) ──► nativeKey()
+                        │  SurfaceView, RGB_565, 640x480
+                        │  display thread: nativeBlit(bitmap) → lockCanvas → drawBitmap 1:1
+                        ▼
+                 libgbacam.so (C)
+                   frontend/   minimal libretro frontend: env, video, audio, input callbacks,
+                               pacing, frame skip, scaler, save files
+                   core/       one libretro GBA core, statically linked (fetched by setup.sh)
+                        │
+                 memory card:  /GBA/*.gba   /GBA/saves/*.sav   /GBA/states/   /GBA/gbacam.log
+```
+
+Decisions and the reasons for them:
+
+1. **PlayMemories app, built like DoomCam.** It is the only proven way to run native code with the LCD and buttons on this camera. Copy DoomCam's build stages, manifest, key dispatch and the two camera broadcasts (all listed in AGENTS.md). DoomCam is GPL-2.0, as is this repository.
+2. **A libretro frontend, not a core-specific port.** The glue then works with any libretro GBA core, and the same frontend builds on macOS as a headless test runner. The frontend needs only: `retro_set_environment` (pixel format, system and save directory, variables, log interface), `video_refresh`, `audio_sample_batch`, `input_poll`, `input_state`, `retro_load_game`, `retro_run`, `retro_get_memory_data/size(RETRO_MEMORY_SAVE_RAM)`, `retro_serialize/unserialize`.
+3. **Core: gpSP ([libretro/gpsp](https://github.com/libretro/gpsp)) first.** A Cortex-A5 is slow, and gpSP's ARM dynamic recompiler was written for this class of CPU. **Check:** that the libretro fork still has the ARMv7 dynarec, an interpreter-only build option, RGB565 output and a built-in replacement BIOS. **Fallback:** mGBA (libretro, MPL-2.0) is more accurate and has no dynarec; use it for the host test runner if gpSP's interpreter does not build on macOS arm64, and measure it on the camera in Phase 3 before ruling it out.
+4. **Emulation and display on separate threads.** `lockCanvas` waits about 17 ms for the panel, so the panel shows about 30 frames per second while a GBA produces 59.73. The emulation thread runs the core at GBA speed against `CLOCK_MONOTONIC` and publishes the latest finished frame; the display thread takes whatever is newest. Rendering is skipped for frames nobody will show (frame skip 1 by default, automatic increase when the emulation thread falls behind).
+5. **Scaling in C into a 640x480 RGB565 bitmap.** The panel's pixels are 4/3 as wide as they are high, so a correct 3:2 picture is **540x480**: exactly 3x vertically, 2.25x horizontally (every 4 source pixels become 9, through a 540-entry column table). Offer three modes: aspect (540x480, default), integer (480x320), stretch (640x480). **Check** the pixel shape on a real camera with a circle test pattern; the 4/3 figure comes from the emulator's 16:9 presentation.
+6. **Everything large on the card.** ROMs are mapped read-only from the card (`mmap`), not copied into the Java heap. Saves are written to the card when the game changes them (debounced, about 2 s after the last write), on pause and on exit, through a temporary file and `rename`, because the camera can lose power or shut itself down at any time.
+7. **Sound last, and optional.** `AudioTrack` in streaming mode fed from the core's sample batches. The app must run correctly when the track fails to open or blocks, since the emulator may not model audio and the real camera is untested.
+
+### Controls (first proposal)
+
+Every rear button sits under the right thumb, so the two action buttons go to the right index finger.
+
+| Camera | GBA |
+| --- | --- |
+| D-pad | D-pad |
+| Shutter, full press | A |
+| C1 | B |
+| Top dial left / right | L / R (pulse, about 120 ms) |
+| Rear wheel counter-clockwise / clockwise | L / R as well |
+| AEL | Start |
+| Fn | Select |
+| Playback | Emulator menu (ROM list, save state, load state, scaling, frame skip) |
+| Trash | Fast-forward while held |
+| MENU | Save and quit to the camera |
+| Centre button | Unused (it also reaches the camera UI) |
+| Shutter, half press | Swallowed; try it as A if the full press feels slow |
+
+Games that hold L or R cannot be played with dial pulses; add a remapping file (`/GBA/keys.cfg`) in Phase 5.
+
+## Phases
+
+Each phase ends with something observable. Write the result (date, what was measured, how) under the phase when it is done.
+
+### Phase 0 — Toolchain and a test app on the LCD
+
+Status: not started.
+
+- `setup.sh` for macOS: NDK r16b (`android-ndk-r16b-darwin-x86_64.zip`, about 800 MB, x86_64 only, runs under Rosetta), build-tools 30.0.3 for macOS, an API 28 `android.jar`, Sony-PMCA-RE with the socket backend patch from `a6k-emulator/a6000-qemu/tools/pmca-socket/`. Everything goes into the ignored `toolchain/`. Tell the user the download sizes before running it.
+- `build.sh`: the six DoomCam stages. If r16b's host tools fail under Rosetta, the fallback is Homebrew clang with `--target=armv7-none-linux-androideabi`, r16b's sysroot and `ld.lld`.
+- `GbaActivity` with no core: draws a test pattern (colour bars, a circle, a frame counter) through the RGB_565 path and prints every key's scan code on screen and to the log.
+- JNI probes, logged once at start: `mmap` of a page with `PROT_READ|PROT_WRITE|PROT_EXEC` plus a call into generated code; `/proc/cpuinfo` and `/proc/meminfo`; `sysconf(_SC_NPROCESSORS_ONLN)`; opening an `AudioTrack` and writing one second of tone.
+- Install into a **clone** of the NAND, start the app from the camera's Application menu through the emulator's buttons, take a screendump.
+
+Done when: the test pattern is on the emulated LCD, every mapped button shows its scan code, and the four probe results are written into AGENTS.md.
+
+### Phase 1 — Frontend and core on the Mac
+
+Status: not started.
+
+- `jni/frontend/` in portable C: libretro callbacks, ROM loading, save file handling, the scaler, frame skip logic. No Android headers in these files.
+- `host/Makefile`: builds the frontend and the core (interpreter) into a command-line runner: `gbarun ROM --frames N --keys SCRIPT --ppm OUT`.
+- Test ROMs fetched by a script into the ignored `roms/`: open test suites (for example jsmolka's gba-tests and the mGBA suite) and one open-source homebrew game. **Check** each one's licence before naming it in the README.
+- `host/test.sh`: runs the ROMs for a fixed number of frames and compares frame hashes with stored ones; a save test that writes SRAM, restarts and reads it back; a scaler test for the three modes.
+
+Done when: `host/test.sh` passes and a PPM of a homebrew title screen looks right.
+
+### Phase 2 — The core on the camera, interpreter only
+
+Status: not started.
+
+- `jni/Android.mk` builds the same frontend plus `jni/android/` (JNI entry points, bitmap blit, logging) and the core without the dynarec, `-O2 -mcpu=cortex-a5 -mfpu=vfpv3-d16` (NEON only if Phase 0 found it).
+- Single thread for now: run one frame, blit, post. ROM path fixed to the first `.gba` under `/GBA`.
+- A card image `GBA.img` for the emulator holding the test ROMs (make it with the emulator's card tools; keep it out of Git).
+- Per-phase timing in the log every 300 frames, like DoomCam: core, scale, lock, draw, post.
+
+Done when: a homebrew title screen is on the emulated LCD and the log shows the milliseconds per emulated frame. That number decides how much Phase 4 matters.
+
+### Phase 3 — Input, threads, pacing
+
+Status: not started.
+
+- Key mapping from the table above; dial pulses with timed release.
+- Emulation thread and display thread as in design point 4; frame skip fixed at 1, then automatic.
+- Pause on `onPause`, resume cleanly, release everything on exit. A libretro core can usually be unloaded and loaded again in one process; if gpSP cannot, kill the process on exit as DoomCam does.
+- Measure mGBA here too if it builds, so the core choice rests on numbers.
+
+Done when: a homebrew game is playable in the emulator with the camera's buttons, and the log reports emulated frames per second, shown frames per second and the skip level.
+
+### Phase 4 — Dynarec
+
+Status: not started. Skip it if Phase 2 already runs at full speed on a real camera.
+
+- Build gpSP with its ARM dynarec. Needs executable memory (Phase 0 probe) and correct cache flushes (`cacheflush` syscall / `__clear_cache`).
+- Run the Phase 1 test ROMs on the camera build and compare frame hashes with the interpreter's.
+- QEMU translates the generated code again, so the emulator's speed gain says little about the real camera's. Record both when a camera run exists.
+
+Done when: the test ROM hashes match and the timing log shows the gain.
+
+### Phase 5 — Being a usable app
+
+Status: not started.
+
+- ROM list drawn with Canvas (d-pad to move, A to start), remembering the last ROM in a small file on the card.
+- Battery saves as in design point 6. Check the common save types with test ROMs: SRAM, Flash 64K and 128K, EEPROM.
+- Save states in two slots per game, from the emulator menu.
+- Emulator menu on Playback: resume, save state, load state, scaling mode, frame skip, key remapping, quit.
+- App icon and label without any console maker's marks.
+
+Done when: start a game, save in game, quit with MENU, power the camera off and on, start the app, and the save is there. The same for a save state.
+
+### Phase 6 — Sound
+
+Status: not started.
+
+- `AudioTrack` at the rate the core reports, written from the emulation thread through a small ring buffer; drop samples rather than block.
+- A setting to turn it off; off automatically when the track does not open.
+- In the emulator: find out whether anything consumes the samples. If the audio device is not modelled, note it and leave the emulator alone unless the user wants sound there.
+
+Done when: sound plays on a real camera, or the reason it cannot is written down.
+
+### Phase 7 — Real camera
+
+Status: not started. Needs the user and their camera.
+
+- Install with stock Sony-PMCA-RE over USB (steps in DoomCam's README).
+- Checklist: starts from the Application menu; picture shape correct (circle pattern); every mapped button; frames per second from `/GBA/gbacam.log`; a 20-minute session without a reboot or auto power off; save survives pulling the battery; sound.
+- Feed the results back: pixel shape, CPU numbers, any key that the camera UI also receives.
+
+Done when: the checklist is filled in under this heading.
+
+## Risks
+
+| Risk | Sign | Answer |
+| --- | --- | --- |
+| The CPU is too slow even with the dynarec | Phase 4 log below 60 emulated frames per second | Higher frame skip, sound off, gpSP's idle-loop options; accept less than full speed for heavy games |
+| Apps may not map executable memory | Phase 0 probe fails | Interpreter only; then mGBA and gpSP's interpreter compete on speed alone |
+| Old NDK tools do not run on this macOS | `ndk-build` crashes under Rosetta | Homebrew clang with r16b's sysroot (Phase 0) |
+| A symbol missing from Android 2.3's libc | `UnsatisfiedLinkError` at load | List imports with `readelf -Ws`, compare with the guest's `/android/system/lib/libc.so`, replace the calls |
+| The emulator's GPU or surface path misdraws the app | Black or wrong picture with correct log timings | Use the emulator's `A6K_P3D_LOG` and `A6K_SH_DUMP` aids; fix in a6k-emulator |
+| The camera shuts down mid-game | Lost progress | Debounced saves and atomic writes (design point 6); `APO/NO` broadcast |
+| The centre button leaks to the camera UI | Camera menu opens in game | Leave it unmapped |
+
+## Open questions for the user
+
+- Is a real α6000 available for Phase 7, and may apps be installed on it?
+- Is sound wanted, or is silent play acceptable for a first release?
+- Should the repository go to GitHub, and public or private?
