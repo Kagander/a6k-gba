@@ -17,7 +17,7 @@ A small Android activity owns the camera's LCD and buttons. A native library hol
 ## Using it
 
 1. Build it (below) or take a built `A6KGBA.apk`, and install it like any PlayMemories app with [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) (`pmca-console.py install -f A6KGBA.apk`).
-2. Copy games to a folder `GBA` at the root of the memory card (subfolders one level down work too). The `._` files macOS leaves next to copied files are ignored. The camera sees only short 8.3 file names; the app shows each game's title from its header, so long names are fine but short ones are tidier.
+2. Copy games to a folder `GBA` at the root of the memory card (subfolders one level down work too). The `._` files macOS leaves next to copied files are ignored. **Give every game a short 8.3 name** (up to 8 letters or digits, then `.GBA`, such as `FIRERED.GBA`): the camera sees only 8.3 names. On a FAT card (32 GB and smaller) a long name still shows up under its short alias (`UCITY-~3.GBA`), but on an exFAT card (64 GB and larger) a game with a long name does not show up at all. The game list shows each game's title from its header, so short file names lose nothing.
 3. On the camera: MENU → Application → Application List → A6K GBA.
 
 | Camera | Game |
