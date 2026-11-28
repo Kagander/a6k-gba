@@ -143,7 +143,7 @@ Done when: sound plays on a real camera, or the reason it cannot is written down
 
 ### Phase 7 — Real camera
 
-Status: not started. Needs the user and their camera.
+Status: **started 2026-11-28: works on a real camera.** The app installed on the user's α6000 with stock Sony-PMCA-RE over USB, started from the Application menu, and plays Pokémon FireRed with the default settings (recompiler on), so the native library loads on the real firmware. The log on the card (`GBA/gbacam.log`) has not been read yet; it shows whether the recompiler ran and the frame rate. The camera stays on its "Application download" screen after the install until the USB cable is unplugged. On macOS, with the camera in mass-storage mode, the installer needs `sudo` to take the USB interface from the disk driver (eject the card first). Not yet measured or checked: the items of the checklist below.
 
 - Install with stock Sony-PMCA-RE over USB (steps in DoomCam's README).
 - Checklist: starts from the Application menu; picture shape correct (circle pattern); every mapped button; frames per second from `/GBA/gbacam.log`; a 20-minute session without a reboot or auto power off; save survives pulling the battery; sound.
