@@ -6,6 +6,10 @@ A Game Boy Advance emulator for the Sony α6000, packaged as a PlayMemories Came
 
 ![Game list, emulator menu, a game with the speed overlay, and the controls page, as the camera's 16:9 panel shows them](docs/ui.png)
 
+| On a real α6000 | In the A6K Emulator |
+| --- | --- |
+| ![Pokémon FireRed running on a real α6000's screen](docs/real-camera-firered.jpg) | ![Pokémon FireRed in a battle, running in the A6K Emulator's workbench](docs/emulator-firered.jpg) |
+
 ## How it works
 
 A small Android activity owns the camera's LCD and buttons. A native library holds a minimal libretro frontend and the [gpSP](https://github.com/libretro/gpsp) core (with its ARM recompiler) linked in. An emulation thread runs the core at the GBA's 59.73 Hz and renders about every other frame (the panel shows about 28 a second); the display thread scales the newest frame in C into a 640x480 RGB565 bitmap that matches the camera's surface. ROMs, saves, states, settings and the log live on the memory card.
